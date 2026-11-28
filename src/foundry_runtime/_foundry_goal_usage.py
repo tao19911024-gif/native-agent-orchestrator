@@ -84,7 +84,7 @@ def _observations(parent):
     return rows, gaps
 
 
-def review_participation(coding, recorded):
+def review_participation(coding, recorded, *, frozen_only=False):
     """Reconcile older frozen observations from their existing hash-bound streams."""
     from ._compute_selection import execution_evidence
     from ._context_signals import observe_work
@@ -93,7 +93,7 @@ def review_participation(coding, recorded):
     excluded = set(recorded.get('review_exclusion_models', recorded.get('implementation_models', [])))
     gaps = [*recorded.get('gaps', []), *observed['gaps']]
     sources, seen = [], set()
-    for _, row in _observations(coding)[0]:
+    for _, row in ([] if frozen_only else _observations(coding)[0]):
         ref = (row.get('source') or {}).get('stdout')
         if (row.get('backend') != 'claude' or 'participant_models' in (row.get('work_observation') or {})
                 or not ref or (ref['path'], ref['sha256']) in seen):

@@ -40,6 +40,8 @@ def execution_evidence(coding):
         signals = row.get('reading_signals') or {}
         declared = (row.get('model_observation') or {}).get('declarations') or []
         participants.update(m for m in work.get('participant_models', []) if isinstance(m, str))
+        if row.get('coverage') == 'agy_session_snapshot' and isinstance(row.get('reported_model'), str) and row['reported_model']:
+            participants.add(row['reported_model'])
         participants.update(d['model'] for d in declared if isinstance(d, dict) and isinstance(d.get('model'), str))
         for observed in row.get('models') or []:
             if isinstance(observed, dict):

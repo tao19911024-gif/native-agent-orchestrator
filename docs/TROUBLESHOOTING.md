@@ -149,6 +149,11 @@ For a same-provider continuation, supply its original `--coding-session`.
 The next round inherits transferred review seats. Prior coding participants
 remain excluded from review.
 
+Recovery of a completed review checks its frozen request against the original
+captured input and receipt. An AGY long-field reader command keeps its recorded
+interpreter path as evidence. A different Foundry installation can read the
+verdict and original session without executing the command or starting a reviewer.
+
 ## Close an abandoned descriptor-based assignment
 
 When another order has delivered the work, inspect the blocking intent and its

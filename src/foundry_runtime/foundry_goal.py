@@ -367,6 +367,11 @@ def _amendment(order, tree, outcome_path, session, *, operator_additions=None):
         raise ValueError("amendment requires the existing coding session")
     coding, rounds = prior.get("coding"), manifest.get("rounds")
     participants = prior.get('implementation_evidence') or {}
+    ref = manifest.get('review_checkpoint')
+    if ref and Path(ref['path']).is_file():
+        checkpoint = interrupted or json.loads(goal_usage._reference(ref))
+        participants = goal_usage.review_participation(checkpoint.get('coding_usage') or {}, participants,
+                                                      frozen_only=True)
     return {"prior_outcome": _fact(path), "prior_manifest": _fact(manifest_path),
             "candidate_commit": head, "base_commit": base, "coding_session": session,
             "review_exclusion_models": participants.get('review_exclusion_models', participants.get('implementation_models', [])),
@@ -914,8 +919,9 @@ def _finish_review_owned(checkpoint, folder, *, resume=False, transfer_role=None
         analyst = panel(resume)
         declared_authors = (context.get('review_authorship') or {}).get('models', [])
         check_authorship = 'implementation_evidence' in checkpoint or bool(declared_authors)
-        if check_authorship and not retained_only:
-            participation = goal_usage.review_participation(checkpoint.get('coding_usage') or {}, participation)
+        if check_authorship:
+            participation = goal_usage.review_participation(checkpoint.get('coding_usage') or {}, participation,
+                                                           frozen_only=retained_only)
         excluded = [*participation.get('review_exclusion_models', participation.get('implementation_models', [])),
                     *declared_authors]
         if transfer_provider or migrate_runtime:

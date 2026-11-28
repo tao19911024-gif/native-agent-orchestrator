@@ -592,7 +592,7 @@ class NativeAnalyst:
         from ._foundry_native_recovery import inspect_call
         return inspect_call(cls, evidence_dir, request, workspace, settings)
 
-    def _inspect_receipt(self, context, *, verify_retry=True, archived=False, record=None):
+    def _inspect_receipt(self, context, *, verify_retry=True, archived=False, record=None, request=None):
         """One identity/stream verifier for settlement and restart accounting."""
         folder, allocation = context["folder"], context["allocation"]
         self._validate_allocation(allocation, folder)
@@ -630,7 +630,7 @@ class NativeAnalyst:
         if archived:
             argv = invocation.get('argv')
             if (not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv)
-                    or argv[0] != str(self.executable) or invocation.get('cwd') != str(self.workspace)):
+                    or argv[0] != str(self.executable) or invocation.get('cwd') != str(self.workspace or folder.resolve())):
                 raise NativeError('archived review invocation does not match its recorded policy')
             if self.backend == 'codex' and '--output-schema' in argv and (
                     argv[argv.index('--output-schema') + 1:argv.index('--output-schema') + 2]
@@ -641,6 +641,15 @@ class NativeAnalyst:
         if (len(raw_input) != allocation["input_bytes"]
                 or hashlib.sha256(raw_input).hexdigest() != allocation["stdin_sha256"]):
             raise NativeError("native captured input identity changed")
+        if request is not None:
+            # Historical field-reader commands contain the original Python path.
+            # Bind the checkpoint to the authenticated envelope inside that input.
+            expected = {key: value for key, value in request.items() if key != "call_id"}
+            expected.setdefault("response_contract", schema)
+            if (allocation["call_id"] != request["call_id"] or allocation["kind"] != request["kind"]
+                    or allocation["message_recipients"] != message_recipients_for_request(request)
+                    or _native_request_owner.captured_envelope(raw_input) != expected):
+                raise NativeError("native history request differs from checkpoint")
         cleanup = record.get("cleanup")
         if (not isinstance(cleanup, dict) or cleanup.get("cleanup_verified") is not True
                 or cleanup.get("root_exited") is not True or type(cleanup.get("job_active_processes")) is not int
@@ -837,7 +846,7 @@ class NativeAnalyst:
 
     def recover(self, request, *, _include_session=False):
         """Read-only receipt reconciliation: never spawn after an uncertain call."""
-        settled_review = _include_session and request.get('kind') == 'review'
+        settled_review = request.get('kind') == 'review'
         if not settled_review:
             self._verify_executable()
         call_id = request.get("call_id")
@@ -847,13 +856,13 @@ class NativeAnalyst:
         self.last_evidence = folder
         try:
             allocation = _json((folder / "reservation.json").read_bytes())
-            if (not isinstance(allocation, dict) or allocation.get("call_id") != call_id
+            if not settled_review and (not isinstance(allocation, dict) or allocation.get("call_id") != call_id
                     or allocation.get("message_recipients") != message_recipients_for_request(request)
                     or allocation.get("stdin_sha256") != hashlib.sha256(_prompt(
                         request, self.backend, max_input_bytes=self.max_input_bytes)).hexdigest()):
                 raise NativeError("native recovery request identity changed")
             record, streams, _ = self._inspect_receipt({"folder": folder, "allocation": allocation},
-                                                       archived=settled_review)
+                                                       archived=settled_review, request=request if settled_review else None)
             value = self._decode_receipt(record, streams, allocation)
             return (value, record.get("session_id")) if _include_session else value
         except NativeSchemaError as exc:
@@ -865,22 +874,22 @@ class NativeAnalyst:
     def __call__(self, request):
         context = None
         try:
-            prompt = _prompt(request, self.backend, max_input_bytes=self.max_input_bytes)
-            if len(prompt) > self.max_input_bytes:
-                raise NativeError("native input byte limit exceeded")
             call_id = request.get("call_id")
             if call_id is not None and (not isinstance(call_id, str) or not re.fullmatch(r"[0-9a-f]{64}", call_id)):
                 raise NativeError("invalid host call_id")
-            fingerprint = hashlib.sha256(prompt).hexdigest()
             with self._call_lock:
                 key = _call_key(call_id) if call_id else f"call-{self._calls + 1:04d}"
                 prior = self._contexts.get(key)
                 if prior:
-                    if prior["allocation"].get("stdin_sha256") != fingerprint:
-                        raise NativeError("native call request identity changed")
                     if not prior["done"].is_set():
+                        prompt = _prompt(request, self.backend, max_input_bytes=self.max_input_bytes)
+                        if prior["allocation"].get("stdin_sha256") != hashlib.sha256(prompt).hexdigest():
+                            raise NativeError("native call request identity changed")
                         raise NativeBusyError("native call busy; identical live duplicate refused", analyst=self)
                 else:
+                    prompt = _prompt(request, self.backend, max_input_bytes=self.max_input_bytes)
+                    if len(prompt) > self.max_input_bytes:
+                        raise NativeError("native input byte limit exceeded")
                     retry = self._manager_retry(request)
                     if (self._cancelled.is_set() and retry is None) or self._poisoned:
                         raise NativeError("native admission cancelled or cleanup unknown: " + str(self._cancel_reason))
@@ -899,7 +908,7 @@ class NativeAnalyst:
                     folder = _call_folder(self.evidence_dir, call_id) if call_id else self.evidence_dir / key
                     _check_call_path_budget(folder)
                     context = {"allocation": {"schema_version": 2, "call_id": call_id, "attempt_id": str(uuid.uuid4()),
-                                               "kind": request["kind"], "stdin_sha256": fingerprint,
+                                               "kind": request["kind"], "stdin_sha256": hashlib.sha256(prompt).hexdigest(),
                                                "input_bytes": len(prompt), "capture_allowance_bytes": self.max_output_bytes,
                                                "message_recipients": message_recipients_for_request(request),
                                                **({'retry_of': retry[0]} if retry is not None else {}),

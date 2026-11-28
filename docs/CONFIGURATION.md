@@ -87,6 +87,8 @@ slot therefore follows vendor model upgrades when a new goal is staffed.
 Recorded assignments keep their concrete model IDs. Automatic reviewer choices
 are reselected when their models participated in coding; a separate coordinator
 is not an implementation participant. Explicit reviewer models remain pinned.
+In mixed-provider runs, the AGY model recorded in each completed coding turn
+counts as a participant. Review exclusion covers all effort levels of that model.
 
 Automatic Codex reviewers use the existing escalation and tier-state decisions
 between correction rounds. Repeated named failures, repeated P0/P1 findings or

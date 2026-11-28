@@ -287,7 +287,25 @@ def test_explicit_review_pair_uses_agy_native_protocol(external, tmp_path, monke
         script = "import sys;sys.stdin.buffer.read();print(" + repr("\n".join(map(json.dumps, rows))) + ")"
         return spawn([sys.executable, "-B", "-c", script], **kwargs)
     monkeypatch.setattr(native.OwnedProcess, "spawn", child)
+    sessions = {}
+    original_session = native.NativeAnalyst.native_session
+    def track_session(analyst, request):
+        session = original_session(analyst, request)
+        sessions[analyst.backend] = analyst, request, session
+        return session
+    monkeypatch.setattr(native.NativeAnalyst, "native_session", track_session)
     result = goal.run_review(order, tmp_path / "review", Path(sys.executable), target_worktree=tree,
             base_commit=base, candidate_commit=head, project_record=scope.record(), reviewers=pair)
     assert result["status"] == "candidate_verified"
     assert sorted(calls) == [False, True]
+    analyst, request, session = sessions["agy"]
+    monkeypatch.setattr(native.OwnedProcess, "spawn", lambda *a, **k: pytest.fail("settled review relaunched"))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "relocated" / "python.exe"))
+    assert original_session(analyst, request) == session
+    assert analyst(request) == result["reviews"][0]
+    with pytest.raises(native.NativeError, match="request differs"):
+        analyst.native_session({**request, "packet_sha256": "0" * 64})
+    stdin = native._call_folder(analyst.evidence_dir, request["call_id"]) / "stdin.txt"
+    stdin.write_bytes(stdin.read_bytes() + b"\n")
+    with pytest.raises(native.NativeError, match="captured input identity changed"):
+        analyst.native_session(request)
