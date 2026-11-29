@@ -18,16 +18,19 @@ def _tokens(usage, backend):
     return dict(zip(FIELDS, (incoming, uncached, cached, written, outgoing, total)))
 
 
-def observations(coding, codex_roles, report, *, attempts=None):
+def observations(coding, codex_roles, report, *, attempts=None, agy_roles=()):
     """Retain identities already verified by task_report, without reading sessions."""
     units, executions, cumulative, session_roles, gaps = [], {}, [], defaultdict(set), []
     def execution(backend, identity, role):
         key = (backend, *identity)
         executions.setdefault(key, set()).add(role)
+    agy = list(agy_roles)
     for call in coding.get('observations', []):
         observation = call['observation']
         execution(call['backend'], ('turn', observation['session_id'], observation['turn_id'])
                   if call['backend'] == 'codex' else ('attempt', observation['attempt_id']), 'coding')
+        if call['backend'] == 'agy':
+            agy.append(('coding', observation))
         if call['backend'] != 'codex':
             continue
         units.append({'identity': ['codex', 'turn', observation['session_id'], observation['turn_id']],
@@ -44,8 +47,23 @@ def observations(coding, codex_roles, report, *, attempts=None):
             units.append({'identity': ['codex', 'attempt', call.get('attempt_id') or call['evidence']],
                 'backend': 'codex', 'roles': [role], 'cumulative': False, 'tokens': _tokens(call.get('usage'), 'codex'),
                 'observed_responses': None, 'reading': {key: None for key in READING}})
-    from ._foundry_goal_usage import _select_codex_sessions
-    for call in _select_codex_sessions(cumulative, gaps, 'shared_session'):
+    from ._foundry_goal_usage import select_cumulative_sessions
+    agy_snapshots, agy_roles_by_session = [], defaultdict(set)
+    for role, row in agy:
+        session, counters = row['session_id'], row.get('native_usage')
+        agy_roles_by_session[session].add(role)
+        if not isinstance(counters, dict) or not counters or any(type(v) is not int or v < 0 for v in counters.values()):
+            gaps.append({'kind': 'agy_usage', 'attempt_id': row['attempt_id'], 'reason': 'missing or invalid native counters'})
+            continue
+        agy_snapshots.append({'session_id': session, 'call_id': row['attempt_id'], 'ended_utc': row.get('ended_utc'),
+                              'usage': counters})
+    for row in select_cumulative_sessions(agy_snapshots, gaps, 'agy'):
+        session, counters = row['session_id'], row['usage']
+        tokens = {field: counters.get(field) for field in ('input_tokens', 'output_tokens', 'total_tokens', 'thinking_tokens')}
+        tokens['cached_input_tokens'] = counters.get('cache_read_tokens')
+        units.append({'identity': ['agy', 'session', session], 'backend': 'agy', 'roles': sorted(agy_roles_by_session[session]),
+                      'cumulative': True, 'tokens': tokens, 'observed_responses': None, 'reading': {}})
+    for call in select_cumulative_sessions(cumulative, gaps, 'shared_session'):
         turns = [unit for unit in units if unit['identity'][:3] == ['codex', 'turn', call['session_id']]]
         units = [unit for unit in units if unit not in turns]
         roles = session_roles[call['session_id']] | ({'coding'} if turns else set())
@@ -94,7 +112,8 @@ def summarize(view):
         return {'observed_sum': sum(known) if known else None, 'unobserved_units': len(values) - len(known)}
     return {'by_role_and_backend': [
         {'backend': backend, 'roles': list(roles), 'observed_units': len(units),
-         'tokens': {field: metric([unit['tokens'].get(field) for unit in units]) for field in FIELDS},
+         'tokens': {field: metric([unit['tokens'].get(field) for unit in units])
+                    for field in (FIELDS + ('thinking_tokens',) if backend == 'agy' else FIELDS)},
          'observed_responses': metric([unit.get('observed_responses') for unit in units]),
          'reading': {field: metric([unit.get('reading', {}).get(field) for unit in units]) for field in READING}}
         for (backend, roles), units in sorted(groups.items())],
@@ -112,13 +131,15 @@ def incremental(current, baseline):
     observed = current['usage_observations']
     latest = {tuple(unit['identity']): unit for unit in observed['units']}
     gaps = list(observed.get('gaps', []))
+    legacy_agy = (not any(key[0] == 'agy' for key in prior)
+                  and any(row['backend'] == 'agy' for row in baseline['usage_observations'].get('native_executions', [])))
     gaps.extend({'identity': list(key), 'reason': 'baseline observation absent from current selection'}
                 for key in prior.keys() - latest.keys())
     delta, reused = [], 0
     for key, unit in latest.items():
         old = prior.get(key)
         if old is None:
-            if any(tuple(turn) in prior for turn in unit.get('included_turn_ids', [])) or (
+            if (key[0] == 'agy' and legacy_agy) or any(tuple(turn) in prior for turn in unit.get('included_turn_ids', [])) or (
                     key[1] == 'turn' and (key[0], 'session', key[2]) in prior):
                 unit = {**unit, 'tokens': {field: None for field in FIELDS},
                         'reading': {field: None for field in READING}, 'observed_responses': None}
@@ -129,7 +150,8 @@ def incremental(current, baseline):
             reused += 1
             continue
         changed = {**unit, 'tokens': {}, 'reading': {}, 'observed_responses': None}
-        for category, fields in (('tokens', FIELDS), ('reading', READING)):
+        fields_for_backend = FIELDS + ('thinking_tokens',) if unit['backend'] == 'agy' else FIELDS
+        for category, fields in (('tokens', fields_for_backend), ('reading', READING)):
             for field in fields:
                 before, after = old.get(category, {}).get(field), unit.get(category, {}).get(field)
                 valid = (unit['cumulative'] and type(before) is int and type(after) is int and after >= before)

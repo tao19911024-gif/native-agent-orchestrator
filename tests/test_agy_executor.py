@@ -219,6 +219,25 @@ def test_registered_goal_prepares_agy_correction(external, monkeypatch):
     assert prepared[0]["correction"]["model"] == "gemini-4-neon-high"
 
 
+def test_status_pairs_agy_steps_by_session_and_ignores_partial_line(tmp_path):
+    from foundry_runtime._provider_activity import execution_activity
+    log = tmp_path / 'dispatch.log'
+    stream = log.with_suffix('.agy.jsonl')
+    def step(key, state, session='worker'):
+        return json.dumps({'event': 'step_update', 'step_update': {'conversation_id': session, 'step_index': key,
+                          'state': state, 'step_type': 'tool', 'tool_name': 'Bash'}})
+    rows = [step(1, 'ACTIVE'), step(1, 'DONE'), step(2, 'ACTIVE'), step(2, 'DONE', 'peer')]
+    stream.write_bytes(('\n'.join(rows) + '\n' + step(2, 'ERROR')).encode())
+    seen = execution_activity(log, 'agy', session='worker')
+    assert seen['active_tools'] == [{'tool_id': 2, 'tool': 'Bash'}]
+    assert seen['last_tool_completion']['item_id'] == 1
+    assert seen['last_tool_completion']['timestamp'] is None
+    with stream.open('ab') as out:
+        out.write(b'\n')
+    assert execution_activity(log, 'agy', session='worker')['last_tool_completion']['status'] == 'ERROR'
+    assert not execution_activity(log, 'agy', session='worker')['active_tools']
+
+
 def test_empty_native_response_records_denied_command():
     result = {"status": "SUCCESS", "response": "", "denied_actions": [
         {"action": "command", "display_name": "Bash"}]}

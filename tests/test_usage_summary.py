@@ -1,5 +1,7 @@
 """Saved report comparison preserves native identity and cumulative semantics."""
 import copy
+import hashlib
+import json
 
 import pytest
 
@@ -19,6 +21,56 @@ def native_unit(identity='session', tokens=100, *, roles=None):
         'tokens': {'input_tokens': tokens, 'uncached_input_tokens': tokens, 'cached_input_tokens': 20,
                    'cache_write_input_tokens': 0, 'output_tokens': 10, 'total_tokens': tokens + 30},
         'reading': {}, 'observed_responses': None}
+
+
+def test_agy_cumulative_usage_across_roles_and_old_baseline():
+    def row(attempt, minute, total):
+        return {'coverage': 'agy_session_snapshot', 'backend': 'agy', 'session_id': 'same', 'attempt_id': attempt,
+                'native_usage': {'total_tokens': total, 'cache_read_tokens': 5 * total, 'thinking_tokens': total // 2},
+                'ended_utc': f'2026-11-29T00:0{minute}:00Z'}
+    first, second = row('one', 1, 100), row('two', 2, 160)
+    old = observations(coding_usage(first), {}, {})
+    new = observations(coding_usage({'managed_turns': [first, first]}), {}, {}, agy_roles=[('review', second)])
+    unit, = new['units']
+    assert unit['roles'] == ['coding', 'review'] and unit['tokens']['total_tokens'] == 160
+    assert unit['tokens']['cached_input_tokens'] == 800
+    delta, = incremental(snapshot(new['units']), snapshot(old['units']))['by_role_and_backend']
+    assert delta['tokens']['total_tokens']['observed_sum'] == 60
+    assert delta['tokens']['thinking_tokens']['observed_sum'] == 30
+    legacy = snapshot([])
+    legacy['usage_observations']['native_executions'] = old['native_executions']
+    assert incremental(snapshot(new['units']), legacy)['by_role_and_backend'][0]['tokens']['total_tokens']['observed_sum'] is None
+    bad = observations(coding_usage(first), {}, {}, agy_roles=[('manager', row('later', 2, 90))])
+    assert bad['gaps'] and not bad['units']
+
+
+def test_agy_role_usage_binds_the_session_to_its_original_stream(tmp_path):
+    from foundry_runtime._dispatch_agy import usage_observation
+    counters = {'total_tokens': 17}
+    events = [{'event': 'init', 'conversation_id': 'review', 'init': {}},
+              {'event': 'result', 'result': {'conversation_id': 'review', 'status': 'SUCCESS', 'usage': counters}}]
+    stream = tmp_path / 'stdout.jsonl'
+    stream.write_bytes(('\n'.join(map(json.dumps, events)) + '\n').encode())
+    call = {'backend': 'agy', 'attempt_id': 'one', 'call_id': 'review-1', 'usage': counters, 'evidence': str(tmp_path)}
+    receipt = {**call, 'ended_utc': '2026-11-29T01:00:00Z', 'session_id': 'review',
+               'stdout_sha256': hashlib.sha256(stream.read_bytes()).hexdigest()}
+    (tmp_path / 'receipt.json').write_text(json.dumps(receipt))
+    assert usage_observation(call)['session_id'] == 'review'
+    from test_delivery_baseline import completed
+    folder = tmp_path / 'goal'
+    completed(folder)
+    outcome = json.loads((folder / 'outcome.json').read_bytes())
+    usage = {'coding': {'coverage': 'partial', 'observations': []}, 'reviews': {'calls': [
+        {**call, 'cleanup': {'attempt_id': 'one'}, 'provider_usage_observed': True, 'outcome': 'success'}]}}
+    outcome['task_usage'] = save(folder / 'usage.json', usage)
+    save(folder / 'outcome.json', outcome)
+    report = task_report([folder])
+    unit, = report['usage_observations']['units']
+    assert unit['roles'] == ['review'] and unit['tokens']['total_tokens'] == 17
+    with stream.open('ab') as output:
+        output.write(b'\n')
+    with pytest.raises(ValueError, match='differs'):
+        usage_observation(call)
 
 
 def test_same_turn_is_reused_and_new_turn_counted_once():

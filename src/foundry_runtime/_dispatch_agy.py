@@ -91,6 +91,19 @@ def read_result(path, session):
     return result, reported_model, reference
 
 
+def usage_observation(call):
+    folder = Path(call['evidence'])
+    receipt = json.loads((folder / 'receipt.json').read_bytes())
+    if (receipt.get('backend') != 'agy' or receipt.get('call_id') != call['call_id']
+            or receipt.get('attempt_id') != call['attempt_id'] or receipt.get('usage') != call['usage']):
+        raise ValueError('AGY usage receipt differs from selected execution')
+    session = receipt['session_id']
+    result, _, reference = read_result(folder / 'stdout.jsonl', session)
+    if reference['sha256'] != receipt['stdout_sha256'] or result.get('usage') != receipt['usage']:
+        raise ValueError('AGY usage stream differs from receipt')
+    return {**call, 'session_id': session, 'native_usage': receipt['usage'], 'ended_utc': receipt['ended_utc']}
+
+
 def verify_start_refusal(reference):
     try:
         read_result(reference["path"], None)

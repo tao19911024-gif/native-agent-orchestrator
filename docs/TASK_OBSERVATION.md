@@ -33,6 +33,11 @@ Inspect the referenced message log for earlier messages and the manager receipt
 for the corresponding native decision. The observer can run from a separate
 terminal while the launch command is still waiting.
 
+For AGY workers the activity view reads the latest 1 MiB of complete native
+events for the bound conversation. Step indices identify active and completed
+tools. Stream order identifies the latest output when the CLI omits timestamps.
+The byte limit also bounds which active tools are visible.
+
 `progress.last_manager_decision.remaining_work` exposes the unfinished work in
 that recorded decision, alongside its receipt. An empty array records the
 manager's judgment that no ordered work remains; candidate review and project
@@ -162,6 +167,14 @@ under each invocation's delivery:
 `project_acceptance.status=not_evaluated` remains visible until the project records
 its acceptance. Artifact delivery retains its artifact references and project
 acceptance status. These views use the existing outcome; they add no new gate.
+
+## AGY session usage
+
+AGY token summaries use the latest verified cumulative counters for each
+conversation across coding, review, management and expert roles. A conversation
+used in multiple roles appears once with those roles listed. Cache reads and
+thinking tokens retain their native counts. The total comes directly from AGY.
+Incremental reports require comparable counters in the saved baseline.
 
 ## Queued manager instructions
 
