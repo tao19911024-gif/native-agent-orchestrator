@@ -667,7 +667,7 @@ def _feedback_tables(feedback, *, share_price_basis=False):
     return {**feedback, **({"shared_price_basis": shared} if shared else {}), "samples": table(samples)}
 
 
-def team_prompt(body, team):
+def team_prompt(body, team, *, launch_context=None):
     if team is None:
         return body
     history = team.get("calibration")
@@ -692,7 +692,9 @@ def team_prompt(body, team):
         else:
             # Preserve exact rendering for already frozen teams and continuations.
             feedback = "\nModel-selection evidence (frozen at task start):\n" + json.dumps(compact, ensure_ascii=False)
-    return team["instructions"] + feedback + "\nTask:\n" + body
+    from ._tool_discipline import member_guidance
+    guidance = member_guidance(team, (launch_context or {}).get('tool_discipline'))
+    return team["instructions"] + feedback + guidance + "\nTask:\n" + body
 
 
 def resolve_goal_profile(name, *, backend="codex", role_compute=None,

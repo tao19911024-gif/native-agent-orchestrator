@@ -8,6 +8,41 @@ import pytest
 from foundry_runtime import _tool_discipline as rules, _code_index, _launch_context
 
 
+@pytest.mark.parametrize('backend,worker,lead,lookup', [
+    ('claude', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'),
+    ('codex', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna')])
+def test_member_choices_and_admission_share_task_exclusions(backend, worker, lead, lookup):
+    from foundry_runtime._compute_selection import team_prompt
+    team = {'profile': 'adaptive', 'instructions': 'Frozen role guidance',
+            'member_roles': {'worker': {'model': worker}, 'investigator': {'model': lookup}}}
+    if backend == 'claude':
+        team['backend'] = backend
+    policy = {'version': 7, 'reserved_review_models': [worker], 'recorded_coding_model': lead,
+              'root_role': 'executor'}
+    prompt = team_prompt('Implement the change', team, launch_context={'tool_discipline': policy})
+    for role, choice in [('implementation', lead), ('lookup', lookup)]:
+        assert f'{role}: {rules._model_key(choice) if backend == "claude" else choice};' in prompt
+    assert 'independent team review: use the final review panel.' in prompt
+    assert 'Member selection' not in team_prompt('Continue', {**team, 'profile': 'none'},
+                                                launch_context={'tool_discipline': policy})
+    def decision(chosen, activity):
+        event = {'tool_name': 'Agent' if backend == 'claude' else 'spawn_agent',
+                 'tool_input': {'model': chosen, 'prompt': f'[activity: {activity}] deliver work'}}
+        return rules.check(event, policy).get('hookSpecificOutput', {}).get('permissionDecision')
+    assert decision(worker, 'execute') == decision(lead, 'review') == 'deny'
+    assert decision(lead, 'execute') != 'deny'
+    policy['reserved_review_models'] = ['fable']
+    eligible = rules._model_key(worker) if backend == 'claude' else worker
+    assert f'independent team review: {eligible}.' in team_prompt(
+        'Continue', team, launch_context={'tool_discipline': policy})
+    assert decision(worker, 'review') != 'deny'
+    policy.update(reserved_review_models=[], review_exclusion_models=[worker])
+    assert decision(worker, 'review') == 'deny'
+    assert decision(worker, 'execute') != 'deny'
+    assert 'independent team review: use the final review panel.' in team_prompt(
+        'Continue', team, launch_context={'tool_discipline': policy})
+
+
 @pytest.mark.parametrize('name,field', [('Agent','prompt'), ('spawn_agent','message')])
 def test_role_cost_is_shared_and_versions_are_not_fixed(name, field):
     for model in ('opus', 'claude-opus-99', 'gpt-99-astra'):

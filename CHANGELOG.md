@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0a131 — 2026-11-29
+
+- Adaptive executors see eligible member models before delegation. The dispatch and resume prompts use the frozen review seats and recorded authors to distinguish implementation, lookup and independent team review.
+- Mixed-provider execution retains AGY coding participants when selecting independent reviewers. Completed review seats can be restored from verified archives after an installation moves.
+- AGY worker status reports native tool progress. Usage reports reconcile cumulative session totals across rounds and attribute only the increment to the later round.
+
 ## 0.1.0a130 — 2026-11-27
 
 - Record Codex account model refusals as failed turns. Explicit recovery can reconcile the bound failure after process cleanup. Descriptor-based settlement identifies an exited pre-session AGY attempt from its verified cleanup.

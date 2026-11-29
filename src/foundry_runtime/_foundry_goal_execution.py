@@ -679,8 +679,13 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                             from ._model_catalogue import tier_for_model
                             names = {review_model_id(m) for m in reserved}
                             aliases = {tier for m in names if (tier := tier_for_model(m))}
+                            from ._compute_selection import execution_evidence
+                            authors = set((previous_review or {}).get('review_exclusion_models') or ())
+                            if coding:
+                                authors.update(execution_evidence(coding)['review_exclusion_models'])
                             policy['launch_context'] = {**launch_context, 'tool_discipline': {
-                                **hooks, 'reserved_review_models': sorted(names | aliases)}}
+                                **hooks, 'reserved_review_models': sorted(names | aliases),
+                                **({'review_exclusion_models': sorted(authors)} if authors else {})}}
                 elif launch_context is not None:
                     policy['launch_context'] = launch_context
                 resume_policy = {**policy, **({'execution_decision': {'manager': assignment}} if assignment else {})}

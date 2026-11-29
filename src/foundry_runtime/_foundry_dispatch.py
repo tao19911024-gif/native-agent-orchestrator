@@ -580,7 +580,7 @@ def dispatch_order(order: Path, *, tag: str = "", launcher: str = "exec",
             if _dispatch_inputs(order, **project_args) != frozen:
                 raise ValueError("dispatch inputs changed before launch; re-admission required")
             body = adapter.execution_plan_prompt(source.decode("utf-8-sig"), execution_decision)
-            body = team_prompt(adapter.prompt(body), native_team)
+            body = adapter.prompt(body)
             if continuation_prompt is not None:
                 body += "\n\n" + continuation_prompt
             out = log.parent / (log.stem.replace("dispatch", "last_message", 1) + ".md")
@@ -609,6 +609,7 @@ def dispatch_order(order: Path, *, tag: str = "", launcher: str = "exec",
                 launch_context = capture(wt, root_role=(selection.get('native_team') or {}).get('lead_role', 'executor'),
                                          backend=backend_for_launcher(launcher), coding_model=selection.get('model'))
             bind_coding_model(launch_context, selection.get('model'))
+            body = team_prompt(body, native_team, launch_context=launch_context)
             if launcher in {"exec", "app-server"}:
                 codex = _codex()
             if launcher == "exec":

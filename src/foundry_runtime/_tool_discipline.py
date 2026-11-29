@@ -341,6 +341,53 @@ def search_targets(name, value, command):
     return targets
 
 
+def _model_key(name):
+    return tier_for_model(name) or name.removesuffix('[1m]')
+
+
+def _review_authors(policy, participants):
+    authors = set(participants)
+    basis = 'recorded coding-member assignment'
+    if policy.get('version', 1) >= 5 and policy.get('recorded_coding_model'):
+        executor = policy.get('version', 1) >= 7 and policy.get('root_role') == 'executor'
+        if not participants or executor:
+            basis = ('recorded executor or coding-member assignment' if participants else
+                     'frozen coding-model fallback (editing authorship unobserved)')
+            authors.update({policy['recorded_coding_model'], *policy.get('recorded_coding_models', [])})
+    if policy.get('review_exclusion_models'):
+        authors.update(policy['review_exclusion_models'])
+        basis = 'recorded executor or coding-member assignment'
+    return {_model_key(m) for m in authors}, basis
+
+
+def member_guidance(team, policy):
+    """Render eligible frozen role models before the parent chooses a member."""
+    if (not policy or (team or {}).get('profile') != 'adaptive'
+            or not (policy.get('reserved_review_models') or policy.get('review_exclusion_models'))):
+        return ''
+    roles = team.get('member_roles') or {}
+    if not roles:
+        return ''
+    reserved = {_model_key(m) for m in policy.get('reserved_review_models', [])}
+    authors, _ = _review_authors(policy, ())
+    worker = roles.get('worker', {}).get('model')
+    lead = policy.get('recorded_coding_model')
+    def available(models, excluded):
+        return list(dict.fromkeys(m for m in models if m and _model_key(m) not in excluded))
+    def display(models):
+        return ', '.join(_model_key(m) if team.get('backend') == 'claude' else m for m in models)
+    workers = available((worker, lead), reserved)
+    review = available(workers, authors)
+    lookup = available((roles.get('investigator', {}).get('model'),), reserved)
+    return ('\nMember selection for this assignment overrides general tier guidance. Eligible staffing choices: '
+            f'lookup: {display(lookup) or "handle directly"}; implementation: '
+            f'{display(workers) or "handle directly"}; independent team review: '
+            f'{display(review) or "use the final review panel"}. '
+            'Exclude each additional implementation author from subsequent independent review. '
+            'The frozen final review seats remain separate.'
+            + (' Reserved for final review: ' + ', '.join(sorted(reserved)) + '.' if reserved else ''))
+
+
 def check(event, policy):
     name = event.get('tool_name', '')
     value = event.get('tool_input') or {}
@@ -363,7 +410,7 @@ def check(event, policy):
         chosen = str(value.get('model') or '')
         if value.get('resume'):
             return {}  # Existing member retains its recorded model and assignment.
-        if chosen.removesuffix('[1m]') in policy.get('reserved_review_models', []):
+        if _model_key(chosen) in {_model_key(m) for m in policy.get('reserved_review_models', [])}:
             reason = 'This model is assigned to final review. Select another model for the coding team.'
         elif not chosen or chosen.lower() in ('inherit', 'default'):
             reason = 'Select the member model explicitly; routine work must not inherit an expensive parent model.'
@@ -373,6 +420,10 @@ def check(event, policy):
                 warnings.append('Efficiency guidance: ' + reason + ' The selected call may proceed.')
                 reason = None
             activity = declared_activity(text)
+            if (activity == 'execute' and advisory and policy.get('reserved_review_models')
+                    and _model_key(chosen) not in _review_authors(policy, ())[0]):
+                warnings.append(f'After {_model_key(chosen)} implements this assignment, exclude that model '
+                                'from independent review of the candidate.')
             if reason is None and policy.get('version', 1) >= 4 and (activity == 'review' or
                     activity is None and re.search(r'^\s*(?:please\s+)?(?:review|audit)\b|^\s*(?:审查|评审)', text, re.I)):
                 from ._tool_history import member_review_models
@@ -380,14 +431,8 @@ def check(event, policy):
                     participants = member_review_models(event.get('transcript_path'))
                 except (OSError, ValueError, TypeError, KeyError, AttributeError):
                     participants = set()  # Unknown native observations do not block review.
-                basis = 'recorded coding-member assignment'
-                if policy.get('version', 1) >= 5 and policy.get('recorded_coding_model'):
-                    executor = advisory and policy.get('root_role') == 'executor'
-                    if not participants or executor:
-                        basis = ('recorded executor or coding-member assignment' if participants else
-                                 'frozen coding-model fallback (editing authorship unobserved)')
-                        participants.update({policy['recorded_coding_model'], *policy.get('recorded_coding_models', [])})
-                if any(chosen == m or tier_for_model(chosen) is not None and tier_for_model(chosen) == tier_for_model(m) for m in participants):
+                authors, basis = _review_authors(policy, participants)
+                if _model_key(chosen) in authors:
                     reason = ('Reviewer matches a ' + basis + '. Choose another model, preferably another provider; '
                               'the implementation result is retained and needs no replay.')
             if reason is None and policy.get('version', 1) >= 5 and tier_for_model(chosen) == 'haiku' and lookup_assignment(text):
