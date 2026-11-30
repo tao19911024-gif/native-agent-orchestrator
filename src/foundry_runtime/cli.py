@@ -65,9 +65,14 @@ def main(argv=None, *, project_adapter=None) -> int:
     if a.time_budget_minutes is not None and (
             a.time_budget_minutes <= 0 or not a.foundry_goal or a.recover_goal or a.amend_from):
         ap.error('--time-budget-minutes requires a positive integer and a new --foundry-goal')
-    if a.recover_goal and not a.foundry_goal:
-        a.foundry_goal = True
-        argv.append('--foundry-goal')  # Retain the same mode when handing off to a recorded runtime.
+    if a.recover_goal:
+        if not a.order:
+            ap.error('--recover-goal requires --order')
+        if project_adapter is None and not a.project_config:
+            ap.error('--recover-goal requires --project-config')
+        if not a.foundry_goal:
+            a.foundry_goal = True
+            argv.append('--foundry-goal')  # Retain the same mode when handing off to a recorded runtime.
     # Resolve the frozen native owner before hosted admission or goal writes.
     # This inspection never invokes the provider or reconciles business state.
     from . import _foundry_recovery_preflight as recovery_preflight

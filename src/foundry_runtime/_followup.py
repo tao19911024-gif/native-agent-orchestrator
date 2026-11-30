@@ -123,11 +123,20 @@ def _summary(report, *, runtime_selection=None):
         # Optional follow-up findings stay in the full feedback report.
         invocation = {}
     if invocation.get('argv'):
-        action, waiting, command = 'continue_from_feedback', 'operator', invocation['argv']
+        action = ('resume_review' if continuation.get('status') == 'review_completion_required'
+                  else 'continue_from_feedback')
+        waiting, command = 'operator', invocation['argv']
     elif report.get('outcome_status') == 'awaiting_input':
         action, waiting = 'answer_input_request', 'operator'
         invocation = report.get('input_continuation') or {}
         command = invocation.get('argv') or command
+    elif (report['status'] in ('execution_stopped', 'outcome_available')
+          and report.get('outcome_status') != 'candidate_verified'):
+        recovery = report.get('coding_recovery') or {}
+        planned = recovery.get('manager_recovery') or {}
+        if planned.get('argv'):
+            action, waiting = 'continue_coding', 'operator'
+            invocation, command = planned, planned['argv']
     phase = report.get('outcome_status') if report.get('status') == 'outcome_available' else report.get('phase')
     return {'status': report['status'], 'phase': phase,
             **({'review_completion_required': True} if report.get('review_completion_required') else {}),
@@ -428,10 +437,13 @@ def _goal_status(folder):
             latest = json.loads((folder/'manifest.json').read_bytes())
             if outcome_path.is_file() and not (latest.get('runtime_upgrades') and latest.get('state') != 'completed'):
                 return _goal_status(folder)
-            if active.get('review_checkpoint') and not (active_folder / 'outcome.json').is_file():
+            if active.get('review_checkpoint'):
                 from ._foundry_goal_delivery import review_feedback
                 try:
-                    report['feedback'] = review_feedback(active_folder / 'outcome.json')
+                    feedback = review_feedback(active_folder / 'outcome.json', recovery_goal=folder)
+                    if feedback['continuation']['status'] == 'review_completion_required':
+                        report['feedback'] = feedback
+                        report['review_completion_required'] = True
                 except (OSError, ValueError, TypeError, KeyError) as exc:
                     report['errors'].append('review feedback: ' + str(exc))
             recovered = report.get('coding_recovery') or {}
@@ -476,7 +488,7 @@ def _goal_status(folder):
         from ._foundry_cli_help import recovery_invocation
         try:
             report['input_continuation'] = recovery_invocation(
-                manifest['order']['path'], folder, manifest, prompt_file='<answer.md>')
+                active['order']['path'], folder, active, prompt_file='<answer.md>')
         except (OSError, ValueError, KeyError, TypeError) as exc:
             report['errors'].append('input continuation: ' + str(exc))
     if outcome.get('review_completion_required'):
@@ -492,7 +504,7 @@ def _goal_status(folder):
         report['worker_wait'].update(dispatch=str(package_path), execution=report['settled_execution'])
     from ._foundry_goal_delivery import review_feedback
     try:
-        report['feedback'] = review_feedback(outcome_path)
+        report['feedback'] = review_feedback(outcome_path, recovery_goal=folder)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         report['errors'].append('review feedback: ' + str(exc))
     if budget:

@@ -88,8 +88,16 @@ Read the exact goal returned by the launch:
 
 ```powershell
 & $RuntimePython -I -m foundry_runtime --foundry-project status `
-  --status-goal $GoalDirectory
+  --status-goal $GoalDirectory --summary
 ```
+
+Use the returned `next_invocation` directly when it is present. It identifies
+the recovery phase in `next_action` and carries the original project entry,
+interpreter, order and goal evidence. A command that answers an operator
+question requires the answer file. A command that resumes review carries no
+answer and preserves the frozen review packet. In a background Windows shell,
+start PowerShell with `-NoProfile -NonInteractive` and keep its exit code and
+output. If no command is available, inspect the reported reason and evidence.
 
 Inspect the retained runtime, context, and native calls before continuing:
 

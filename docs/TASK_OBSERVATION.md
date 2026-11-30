@@ -101,11 +101,24 @@ For a deployment using the release selector, include its selection file:
 describes new-task selection from the supplied file. Inspecting a selection does
 not change a task's runtime.
 
-`next_action=wait` retains the current execution. Feedback continuation uses the
-existing recorded invocation, including its environment and PowerShell form in
-`next_invocation`. An input request exposes the original recovery invocation with
-an answer-file argument. Fill that file with the operator response and use the
-existing [recovery preflight](RECOVERY.md#recover-a-goal) before execution.
+`next_action=wait` retains the current execution. When status provides
+`next_invocation`, run its recorded `argv` and `environment`, or paste its
+`powershell` command. The command selects the retained interpreter, project
+entry, order and recovery target. Use that command directly without translating
+it into project wrapper flags. Recoverable CLI results also include
+`next_invocation` and `recovery_action` when the exact goal status supplies them.
+
+- `answer_input_request` and `continue_coding` require an operator input file.
+  Substitute the placeholder named in `required_inputs` in `argv`, or set
+  `$PromptFile` to that path before running the PowerShell command. An unset
+  variable or missing file fails immediately.
+- `resume_review` continues the recorded review without an answer file, a new
+  reviewer assignment or a replacement preflight input. A stopped review in
+  an active round uses the owning goal's command so it can publish the result.
+- `continue_from_feedback` uses the recorded amendment entry for review
+  findings. Review amendments and runtime transfers retain their own checks.
+
+See [goal recovery](RECOVERY.md#recover-a-goal) for preflight and phase details.
 
 ## Save a usage baseline
 

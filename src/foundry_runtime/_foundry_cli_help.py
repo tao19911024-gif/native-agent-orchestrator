@@ -71,7 +71,8 @@ def _goal_invocation(order, manifest, mode_args, *, python=None, prompt_file=Non
     if prompt_file is not None:
         argv += ['--prompt-file', prompt_file]
     argv.extend(extra_args)
-    powershell = '& ' + ' '.join('$PromptFile' if v == '<prompt-file>' else
+    needs_prompt_file = prompt_file in ('<prompt-file>', '<answer.md>')
+    powershell = '& ' + ' '.join('$PromptFile' if needs_prompt_file and v == prompt_file else
                                 "'" + str(v).replace("'", "''") + "'" for v in argv)
     from ._foundry_recovery_preflight import retained_environment
     environment = {} if explicit_transition else retained_environment(policy)
@@ -82,7 +83,17 @@ def _goal_invocation(order, manifest, mode_args, *, python=None, prompt_file=Non
         save = '; '.join('$prior[' + quoted(key) + '] = [Environment]::GetEnvironmentVariable(' + quoted(key) + ", 'Process')" for key in environment)
         assign = '; '.join('[Environment]::SetEnvironmentVariable(' + quoted(key) + ', ' + quoted(value) + ", 'Process')" for key, value in environment.items())
         powershell = '& { $prior = @{}; ' + save + '; try { ' + assign + '; ' + powershell + "; $result = $LASTEXITCODE } finally { foreach ($key in $prior.Keys) { [Environment]::SetEnvironmentVariable($key, $prior[$key], 'Process') } }; $global:LASTEXITCODE = $result }"
+    if needs_prompt_file:
+        # A mandatory PowerShell parameter would prompt in an unattended shell.
+        powershell = (
+            '& { if ([string]::IsNullOrWhiteSpace($PromptFile) -or '
+            '-not (Test-Path -LiteralPath $PromptFile -PathType Leaf)) { '
+            "throw 'Set $PromptFile to an existing UTF-8 operator input file before running this command.' }; "
+            + powershell + ' }')
     return {'runtime_python': python, 'argv': argv, 'environment': environment, 'powershell': powershell,
+            **({'required_inputs': {'prompt_file': {'argv_placeholder': prompt_file,
+                                                    'powershell_variable': 'PromptFile'}}}
+               if needs_prompt_file else {}),
             'verification': 'syntax_only; use --recovery-preflight before manual execution'}
 
 

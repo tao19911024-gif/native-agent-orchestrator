@@ -155,3 +155,41 @@ def test_rendered_powershell_preserves_chinese_arguments_and_restores_environmen
     assert observed['argv'] == plan['argv'][2:]
     assert observed['compact'] == '240000'
     assert lines[-1] == 'AFTER=0'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='PowerShell recovery command contract')
+def test_rendered_answer_requires_a_file_before_launching_the_entry(tmp_path):
+    import subprocess
+    entry = tmp_path / 'dispatch.py'
+    entry.write_text("import sys\nfrom pathlib import Path\nprint(Path(sys.argv[-1]).read_text())\n", encoding='utf-8')
+    manifest = {'runtime_provenance': {'python': sys.executable,
+        'adapter': {'module': '_pdcl_project', 'path': str(tmp_path / '_pdcl_project.py')}}}
+    command = recovery_invocation('order.md', tmp_path, manifest, prompt_file='<answer.md>')
+    assert command['required_inputs']['prompt_file']['argv_placeholder'] == '<answer.md>'
+    answer = tmp_path / "operator's answer.md"
+    script = tmp_path / 'answer.ps1'
+    for value in (None, answer):
+        prefix = "$PromptFile = '" + str(value).replace("'", "''") + "'; " if value else ''
+        script.write_text(prefix + command['powershell'] + '; exit $LASTEXITCODE', encoding='utf-8-sig')
+        bad = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(script)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        assert bad.returncode != 0
+        assert not bad.stdout and 'existing UTF-8 operator input file' in bad.stderr
+    answer.write_text('operator answer')
+    ok = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(script)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    assert ok.returncode == 0 and ok.stdout.strip() == 'operator answer', ok.stderr
+
+
+@pytest.mark.parametrize('option', ['--order', '--project-config'])
+def test_missing_recovery_argument_fails_before_reading_the_goal(option, tmp_path, capsys):
+    from foundry_runtime import cli
+    argv = ['--recover-goal', str(tmp_path / 'unreadable goal')]
+    if option == '--order':
+        argv += ['--project-config', 'project.json']
+    else:
+        argv += ['--order', 'order.md']
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 2
+    assert f'--recover-goal requires {option}' in capsys.readouterr().err
