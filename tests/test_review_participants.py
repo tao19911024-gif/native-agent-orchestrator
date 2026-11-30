@@ -1,6 +1,7 @@
 """Review exclusions follow observed coding participants, not configured roles."""
 import hashlib
 import json
+import pytest
 
 from foundry_runtime import _compute_selection as compute, _context_signals as signals
 from foundry_runtime import _foundry_goal_usage as usage
@@ -44,3 +45,16 @@ def test_legacy_participation_reconciles_only_hash_bound_native_stream(tmp_path)
     result = usage.review_participation(coding, {})
     assert 'unbound-model' not in result['review_exclusion_models']
     assert result['gaps']
+
+
+def test_mixed_execution_excludes_agy_model_family_on_launch_and_recovery(monkeypatch):
+    monkeypatch.setenv('PDCL_MODEL_CATALOGUE', 'snapshot')
+    agy = {'backend': 'agy', 'coverage': 'agy_session_snapshot', 'reported_model': 'gemini-4-hydrogen-high'}
+    coding = {'managed_turns': [{'work_observation': {'models': ['gpt-6.2-sol']}}, agy]}
+    pair = [compute.named_reviewer('gemini-4-hydrogen-low'), compute.named_reviewer('astra')]
+    for evidence in (compute.execution_evidence(coding),
+                     usage.review_participation(coding, {'review_exclusion_models': ['gpt-6.2-sol']}, frozen_only=True)):
+        assert evidence['implementation_models'] == ['gpt-6.2-sol']
+        assert evidence['coding_participant_models'] == ['gemini-4-hydrogen-high']
+        with pytest.raises(ValueError, match='observed coding participant'):
+            compute.independent_reviewers(pair, evidence['review_exclusion_models'], explicit=True)

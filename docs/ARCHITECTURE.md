@@ -285,7 +285,11 @@ After a blocked review, the automatic controller resumes the coding session
 with its recorded correction assignment. Repeated findings can trigger the
 existing tier or expert decision. The number of blocked rounds alone does
 not transfer coding to the manager. Explicitly assigned final reviewers are
-reserved at worker dispatch and native team admission. If an escalation would
+reserved at worker dispatch and native team admission. Adaptive dispatch and
+resume prompts show lookup, implementation and independent review choices from
+the frozen staffing. The executor excludes each subsequent implementation
+author when assigning a team review. When no suitable independent worker
+remains, the candidate proceeds to the frozen final panel. If an escalation would
 select a reserved model, the current worker keeps the task and the decision
 records the need for expert consultation.
 

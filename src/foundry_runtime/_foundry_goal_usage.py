@@ -84,7 +84,7 @@ def _observations(parent):
     return rows, gaps
 
 
-def review_participation(coding, recorded):
+def review_participation(coding, recorded, *, frozen_only=False):
     """Reconcile older frozen observations from their existing hash-bound streams."""
     from ._compute_selection import execution_evidence
     from ._context_signals import observe_work
@@ -93,7 +93,7 @@ def review_participation(coding, recorded):
     excluded = set(recorded.get('review_exclusion_models', recorded.get('implementation_models', [])))
     gaps = [*recorded.get('gaps', []), *observed['gaps']]
     sources, seen = [], set()
-    for _, row in _observations(coding)[0]:
+    for _, row in ([] if frozen_only else _observations(coding)[0]):
         ref = (row.get('source') or {}).get('stdout')
         if (row.get('backend') != 'claude' or 'participant_models' in (row.get('work_observation') or {})
                 or not ref or (ref['path'], ref['sha256']) in seen):
@@ -554,10 +554,10 @@ def _codex_sessions(calls, gaps, role='manager'):
             verified.append(usage_observation(call))
         except Exception as exc:
             gaps.append({'kind': role + '_usage', 'call_id': call['call_id'], 'reason': str(exc)[:240]})
-    return _select_codex_sessions(verified, gaps, role)
+    return select_cumulative_sessions(verified, gaps, role)
 
 
-def _select_codex_sessions(observations, gaps, role='manager'):
+def select_cumulative_sessions(observations, gaps, role):
     """Select already verified snapshots, including sessions shared across roles."""
     sessions = {}
     selected = []
@@ -565,7 +565,7 @@ def _select_codex_sessions(observations, gaps, role='manager'):
         try:
             stamp = datetime.fromisoformat(observation['ended_utc'].replace('Z', '+00:00'))
             if stamp.tzinfo is None:
-                raise ValueError('Codex usage timestamp has no timezone')
+                raise ValueError('usage timestamp has no timezone')
             sessions.setdefault(observation['session_id'], []).append((stamp, observation))
         except Exception as exc:
             gaps.append({'kind': role + '_usage', 'call_id': observation['call_id'], 'reason': str(exc)[:240]})
@@ -574,10 +574,10 @@ def _select_codex_sessions(observations, gaps, role='manager'):
             ordered = sorted(observations, key=lambda row: row[0])
             for (before_time, before), (after_time, after) in zip(ordered, ordered[1:]):
                 if before_time == after_time and before['usage'] != after['usage']:
-                    raise ValueError('conflicting Codex session snapshots at the same time')
+                    raise ValueError('conflicting session snapshots at the same time')
                 if any(type(value) is int and type(after['usage'].get(key)) is int
                        and after['usage'][key] < value for key, value in before['usage'].items()):
-                    raise ValueError('Codex cumulative session counters regressed')
+                    raise ValueError('cumulative session counters regressed')
             latest = dict(ordered[-1][1])
             # A cumulative total cannot be assigned to just the final model if
             # a conversation's requested settings differ or were unrecorded.
@@ -925,7 +925,18 @@ def task_report(paths, *, since=None):
     manager_sessions = _codex_sessions(managers.get('codex', []), gaps)
     experts, expert_duplicates = _native_attempts(expert_calls, 'expert', gaps)
     expert_sessions = _codex_sessions(experts.get('codex', []), gaps, role='expert')
+    from ._dispatch_agy import usage_observation as agy_usage
+    agy_roles = []
+    for role, by_backend in [('review', reviews), ('manager', managers), ('expert', experts)]:
+        for call in by_backend.get('agy', []):
+            try:
+                agy_roles.append((role, agy_usage(call)))
+            except (ValueError, OSError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
+                gaps.append({'kind': role + '_usage', 'call_id': call['call_id'], 'reason': str(exc)[:240]})
     review_usage = dict(reviews)
+    if 'agy' in review_usage:
+        review_usage['agy'] = select_cumulative_sessions(
+            [row for role, row in agy_roles if role == 'review'], gaps, 'review')
     persistent = [call for call in reviews.get('codex', []) if call.get('cumulative_session')]
     if persistent:
         review_usage['codex'] = ([call for call in reviews['codex'] if not call.get('cumulative_session')]
@@ -979,7 +990,7 @@ def task_report(paths, *, since=None):
     from ._usage_summary import observations, summarize, incremental
     report['usage_observations'] = observations(normalized,
         {'review': review_usage.get('codex', []), 'manager': manager_sessions, 'expert': expert_sessions}, report,
-        attempts={'review': reviews, 'manager': managers, 'expert': experts})
+        attempts={'review': reviews, 'manager': managers, 'expert': experts}, agy_roles=agy_roles)
     report['summary'] = summarize(report['usage_observations'])
     report['summary']['source_gap_count'] = len(gaps)
     if report['coverage'] == 'partial':

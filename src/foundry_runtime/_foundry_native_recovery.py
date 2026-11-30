@@ -176,7 +176,7 @@ def inspect_call(cls, evidence_dir, request, workspace, settings):
     New calls are owned by a fresh native generation, never this reader.
     """
     from pathlib import Path
-    from .foundry_native import NativeError, NativeSchemaError, _call_folder, _json, compute_owner, compute_kwargs, message_recipients_for_request, _allocation_contract
+    from .foundry_native import NativeError, NativeSchemaError, _call_folder, _json, compute_owner, compute_kwargs, _allocation_contract
     folder = Path(evidence_dir).resolve()
     policy = _json((folder / 'native-manifest.json').read_bytes())
     if (policy.get('schema_version') not in (6, 7) or request.get('kind') not in {'review', 'coordinate'}
@@ -200,19 +200,8 @@ def inspect_call(cls, evidence_dir, request, workspace, settings):
         setattr(reader, key, policy[key])
     call = _call_folder(folder, request['call_id'])
     allocation = _json((call / 'reservation.json').read_bytes())
-    # The immutable stdin hash is checked below. Compare its task envelope,
-    # not today's prompt wording, when reading a pre-upgrade invocation.
-    raw = (call / 'stdin.txt').read_bytes()
-    from ._foundry_native_request import captured_envelope
-    captured_request = captured_envelope(raw)
-    expected_request = {k: v for k, v in request.items() if k != 'call_id'}
-    expected_request['response_contract'] = _allocation_contract(allocation)
-    if (allocation.get('kind') != request['kind'] or allocation.get('call_id') != request['call_id']
-            or allocation.get('message_recipients') != message_recipients_for_request(request)
-            or captured_request != expected_request):
-        raise NativeError('native history request differs from checkpoint')
     row = {'folder': call, 'allocation': allocation}
-    record, streams, total = reader._inspect_receipt(row, archived=True)
+    record, streams, total = reader._inspect_receipt(row, archived=True, request=request)
     value, shape_error = None, None
     session = record.get('session_id')
     if record['outcome'] in {'success', 'schema_failure'}:

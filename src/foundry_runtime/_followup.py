@@ -314,9 +314,10 @@ def _goal_status(folder):
             try:
                 launch = json.loads(_reference(reference)).get('launch_context')
                 from ._provider_activity import execution_activity
-                report['activity_observation'] = execution_activity(
-                    str(reference['path']).removesuffix('.package.json') + '.log',
-                    active.get('coding_launcher'), session=active.get('coding_session'))
+                if not worker.get('worker', {}).get('session_id'):
+                    report['activity_observation'] = execution_activity(
+                        str(reference['path']).removesuffix('.package.json') + '.log',
+                        active.get('coding_launcher'), session=active.get('coding_session'))
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 launch = None
                 report['compaction_observation_error'] = str(exc)
@@ -564,7 +565,8 @@ def _dispatch_status(path):
     else:
         activity = report['activity_observation']
         events = [activity.get(k) for k in ('last_output', 'last_tool_completion')] if session else []
-        progress = max((e for e in events if e), key=lambda e: e['timestamp'], default=None)
+        order_by = 'line_in_tail' if launcher == 'agy' else 'timestamp'
+        progress = max((e for e in events if e), key=lambda e: e[order_by], default=None)
         pending = activity.get('active_tools', []) if session and result == 'pending' else []
     observation = ('dispatch_returned' if result == 'result_available' else
                    'unconfirmed' if result != 'pending' else

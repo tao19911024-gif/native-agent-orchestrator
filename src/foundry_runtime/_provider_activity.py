@@ -6,14 +6,53 @@ from pathlib import Path
 from ._member_activity import agent_heartbeat, MEMBER_IDLE_SECONDS
 
 
+def _agy_steps(raw, result, session):
+    pending = {}
+    for index, line in enumerate(raw.splitlines(keepends=True)):
+        if not line.endswith(b'\n'):
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        kind = row.get('event')
+        payload = row.get(kind) if isinstance(kind, str) else None
+        if not isinstance(payload, dict) or payload.get('conversation_id') != session:
+            continue
+        if kind == 'result':
+            pending.clear()
+            result['last_native_event'] = {'method': 'result', 'status': payload.get('status')}
+            continue
+        key = payload.get('step_index')
+        if kind != 'step_update' or type(key) is not int:
+            continue
+        state, step = payload.get('state'), payload.get('step_type')
+        event = {'method': kind, 'item_id': key, 'item_type': step, 'status': state,
+                 'timestamp': None, 'line_in_tail': index}
+        result['last_native_event'] = event
+        if step == 'agent_response':
+            result['last_output'] = event
+        elif step == 'tool':
+            name = payload.get('tool_name')
+            if state == 'ACTIVE' and isinstance(name, str):
+                pending[key] = {'tool_id': key, 'tool': name}
+            elif state in ('DONE', 'ERROR'):
+                previous = pending.pop(key, {})
+                result['last_tool_completion'] = {**event, 'tool': name or previous.get('tool'),
+                                                  'duration_seconds': payload.get('duration_seconds')}
+    result['active_tools'] = list(pending.values())
+
+
 def execution_activity(log, launcher, *, session=None, limit=1024 * 1024):
-    """Bounded, read-only app-server evidence; absence is not a liveness verdict."""
+    """Read a bounded native log tail without controlling the execution."""
     result = {'status': 'unobserved', 'scope': 'bounded log tail; not a liveness or request-health verdict',
               'last_output': None, 'last_tool_completion': None, 'compaction': None,
               'last_usage': None, 'communication_error': None, 'last_native_event': None}
-    if not log or launcher != 'app-server':
+    if not log or launcher not in ('app-server', 'agy') or (launcher == 'agy' and not session):
         return result
-    path = Path(log)
+    path = Path(log).with_suffix('.agy.jsonl') if launcher == 'agy' else Path(log)
     try:
         with path.open('rb') as stream:
             size = stream.seek(0, 2)
@@ -25,6 +64,9 @@ def execution_activity(log, launcher, *, session=None, limit=1024 * 1024):
         result.update(status='observed', source=str(path), observed_bytes=size,
                       tail_truncated=bool(start), read_limit_bytes=limit,
                       observed_utc=datetime.now(timezone.utc).isoformat())
+        if launcher == 'agy':
+            _agy_steps(raw, result, session)
+            return result
         compactions, pending = {}, {}
         for line in raw.splitlines(keepends=True):
             if not line.endswith(b'\n'):

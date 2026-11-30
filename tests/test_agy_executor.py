@@ -219,6 +219,25 @@ def test_registered_goal_prepares_agy_correction(external, monkeypatch):
     assert prepared[0]["correction"]["model"] == "gemini-4-neon-high"
 
 
+def test_status_pairs_agy_steps_by_session_and_ignores_partial_line(tmp_path):
+    from foundry_runtime._provider_activity import execution_activity
+    log = tmp_path / 'dispatch.log'
+    stream = log.with_suffix('.agy.jsonl')
+    def step(key, state, session='worker'):
+        return json.dumps({'event': 'step_update', 'step_update': {'conversation_id': session, 'step_index': key,
+                          'state': state, 'step_type': 'tool', 'tool_name': 'Bash'}})
+    rows = [step(1, 'ACTIVE'), step(1, 'DONE'), step(2, 'ACTIVE'), step(2, 'DONE', 'peer')]
+    stream.write_bytes(('\n'.join(rows) + '\n' + step(2, 'ERROR')).encode())
+    seen = execution_activity(log, 'agy', session='worker')
+    assert seen['active_tools'] == [{'tool_id': 2, 'tool': 'Bash'}]
+    assert seen['last_tool_completion']['item_id'] == 1
+    assert seen['last_tool_completion']['timestamp'] is None
+    with stream.open('ab') as out:
+        out.write(b'\n')
+    assert execution_activity(log, 'agy', session='worker')['last_tool_completion']['status'] == 'ERROR'
+    assert not execution_activity(log, 'agy', session='worker')['active_tools']
+
+
 def test_empty_native_response_records_denied_command():
     result = {"status": "SUCCESS", "response": "", "denied_actions": [
         {"action": "command", "display_name": "Bash"}]}
@@ -287,7 +306,25 @@ def test_explicit_review_pair_uses_agy_native_protocol(external, tmp_path, monke
         script = "import sys;sys.stdin.buffer.read();print(" + repr("\n".join(map(json.dumps, rows))) + ")"
         return spawn([sys.executable, "-B", "-c", script], **kwargs)
     monkeypatch.setattr(native.OwnedProcess, "spawn", child)
+    sessions = {}
+    original_session = native.NativeAnalyst.native_session
+    def track_session(analyst, request):
+        session = original_session(analyst, request)
+        sessions[analyst.backend] = analyst, request, session
+        return session
+    monkeypatch.setattr(native.NativeAnalyst, "native_session", track_session)
     result = goal.run_review(order, tmp_path / "review", Path(sys.executable), target_worktree=tree,
             base_commit=base, candidate_commit=head, project_record=scope.record(), reviewers=pair)
     assert result["status"] == "candidate_verified"
     assert sorted(calls) == [False, True]
+    analyst, request, session = sessions["agy"]
+    monkeypatch.setattr(native.OwnedProcess, "spawn", lambda *a, **k: pytest.fail("settled review relaunched"))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "relocated" / "python.exe"))
+    assert original_session(analyst, request) == session
+    assert analyst(request) == result["reviews"][0]
+    with pytest.raises(native.NativeError, match="request differs"):
+        analyst.native_session({**request, "packet_sha256": "0" * 64})
+    stdin = native._call_folder(analyst.evidence_dir, request["call_id"]) / "stdin.txt"
+    stdin.write_bytes(stdin.read_bytes() + b"\n")
+    with pytest.raises(native.NativeError, match="captured input identity changed"):
+        analyst.native_session(request)

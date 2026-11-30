@@ -140,7 +140,8 @@ def test_retained_context_mismatch_names_the_field(external):
         from_record(saved, selected=scope)
 
 
-def test_amendment_transfers_worker_and_retains_reviewer_seat(external, tmp_path, monkeypatch):
+@pytest.mark.parametrize('prior_agy', [False, True])
+def test_amendment_transfers_worker_and_retains_reviewer_seat(external, tmp_path, monkeypatch, prior_agy):
     from foundry_runtime._compute_selection import named_reviewer
     tree, scope, order, base, head = candidate(external)
     prior = tmp_path / 'prior'
@@ -151,8 +152,13 @@ def test_amendment_transfers_worker_and_retains_reviewer_seat(external, tmp_path
     goal._write(prior / 'coding-checkpoint.json', checkpoint)
     pair = [named_reviewer('sonnet'), named_reviewer('sol')]
     replacement = named_reviewer('astra')
+    review_ref = {}
+    if prior_agy:
+        goal._write(prior / 'review-checkpoint.json', {**source, 'coding_usage': {'managed_turns': [
+            {'backend': 'agy', 'coverage': 'agy_session_snapshot', 'reported_model': 'gemini-4-neon-high'}]}})
+        review_ref['review_checkpoint'] = goal._fact(prior / 'review-checkpoint.json')
     goal._write(prior / 'manifest.json', {**source, 'project_record': scope.record(), 'coding_launcher': 'claude',
-        'coding_checkpoint': goal._fact(prior / 'coding-checkpoint.json'), 'reviewers': pair,
+        'coding_checkpoint': goal._fact(prior / 'coding-checkpoint.json'), **review_ref, 'reviewers': pair,
         'review_transfers': {'review-0': [replacement]}})
     review = {'candidate_commit': head, 'verdict': 'PASS', 'findings': [], 'packet_sha256': 'b'*64}
     goal._write(prior / 'outcome.json', {'status': 'candidate_verified', 'candidate_commit': head,
@@ -165,7 +171,7 @@ def test_amendment_transfers_worker_and_retains_reviewer_seat(external, tmp_path
         observed.append(options)
         lineage = goal._amendment(order, tree, options['amend_from'], options['coding_session'],
                                   operator_additions=options['amend_prompt'])
-        assert lineage['review_exclusion_models'] == ['sonnet', 'opus']
+        assert set(lineage['review_exclusion_models']) == {'sonnet', 'opus'} | ({'gemini-4-neon-high'} if prior_agy else set())
         return {'status': 'candidate_verified'}
     monkeypatch.setattr(foundry_entry, '_analyst_executable', lambda _: Path(sys.executable))
     monkeypatch.setattr(goal, '_run', run)

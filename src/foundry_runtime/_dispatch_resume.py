@@ -328,7 +328,7 @@ def _resume_attempt(
             raise ValueError("resume session worktree changed during admission")
         # Keep the correction on stdin.  Passing it as one argv element lost
         # everything after the first newline in two measured resume attempts.
-        body = team_prompt(adapter.prompt(text), native_team)
+        body = adapter.prompt(text)
         if launcher == "app-server":
             print("=== resuming %s in %s via app-server ===" % (session, wt))
         else:
@@ -366,6 +366,7 @@ def _resume_attempt(
             launch_context.pop('tool_discipline', None)
             launch_context['policy_observation'] = 'legacy launch policy unavailable; no new hook enforcement added on resume'
         bind_coding_model(launch_context, model)
+        body = team_prompt(body, native_team, launch_context=launch_context)
         package_launch = owner.PackageLaunch(
             intent,
             log,
