@@ -149,12 +149,35 @@ def test_standalone_review_transfer_preserves_declared_author_exclusion(external
     InterruptedAnalyst.interrupted = False
     before = list(calls)
     checkpoint = (folder / 'review-checkpoint.json').read_bytes()
-    refusal = (folder / 'outcome.json').read_bytes()
-    with pytest.raises(goal.GoalBlocked, match='Reviewer model matches'):
-        goal.recover_goal(order, folder, handoff_role='review-0', target_provider='claude')
-    assert calls == before
-    assert (folder / 'outcome.json').read_bytes() == refusal
-    result = goal.recover_goal(order, folder, handoff_role='review-0', target_provider='codex')
+    from foundry_runtime._model_catalogue import model
+    result = goal.recover_goal(order, folder, handoff_role='review-0', target_provider='claude')
     assert result['status'] == 'candidate_verified'
     assert len(calls) == len(before) + 2
+    assert model('sonnet') in calls[len(before):] and model('opus') not in calls[len(before):]
     assert (folder / 'review-checkpoint.json').read_bytes() == checkpoint
+
+
+@pytest.mark.parametrize("target,peer,expected", [("codex", "astra", "sol"), ("claude", "opus", "sonnet")])
+def test_transfer_reserves_completed_peer(offline, monkeypatch, target, peer, expected):
+    from foundry_runtime._compute_selection import named_reviewer
+    from foundry_runtime._model_catalogue import model
+    monkeypatch.setattr(transitions, 'resolve_executable', lambda _: Path(sys.executable))
+    origin = named_reviewer('sonnet' if target == 'codex' else 'terra')
+    checkpoint = {'reviewers': [origin, named_reviewer(peer)]}
+    kwargs = dict(role='review-0', provider=target, migrate=False, completed=['review-1'])
+    transfers = transitions.reviewers(checkpoint, {}, **kwargs)
+    assert list(transfers) == ['review-0']
+    assert transfers['review-0'][-1]['model'] == model(expected)
+    assert transitions.reviewers(checkpoint, transfers, **kwargs) == transfers
+
+
+def test_transfer_with_no_eligible_reviewer_keeps_checkpoint(offline, monkeypatch):
+    from foundry_runtime._compute_selection import named_reviewer
+    from foundry_runtime._model_catalogue import model
+    monkeypatch.setattr(transitions, 'resolve_executable', lambda _: Path(sys.executable))
+    checkpoint = {'reviewers': [named_reviewer('terra'), named_reviewer('sonnet')]}
+    frozen = json.dumps(checkpoint)
+    with pytest.raises(ValueError, match='No independent review'):
+        transitions.reviewers(checkpoint, {}, role='review-0', provider='claude', migrate=False,
+                              completed=['review-1'], excluded=[model('opus'), model('fable')])
+    assert json.dumps(checkpoint) == frozen

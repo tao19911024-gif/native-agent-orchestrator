@@ -125,7 +125,7 @@ def main(argv=None, *, project_adapter=None) -> int:
     launch_scope = getattr(selected, "launch_scope", nullcontext)
     with adapter_scope(selected), catalogue_scope(selected.catalogue_cache), launch_scope(), recovery_preflight.launch_scope(
             recovery_plan.get('environment', {}) if recovery_plan and recovery_plan['status'] in {'ready', 'reconciliation_required'} else {}):
-        if a.hosted:
+        if a.hosted and not (a.foundry_analyze and a.retained_only):
             if a.steer or not (a.order or a.resume or a.recover_goal or a.amend_from):
                 ap.error('--hosted requires a dispatch or explicit recovery, not a status/steering command')
             from ._hosted import submit
@@ -204,7 +204,7 @@ def _selected_main(owner, a, ap, project, project_adapter):
             ap.error("--answer-from and --answer-file require --resume together, without --predispatch-receipt")
 
     foundry_result = None
-    if project is None or a.foundry_goal or a.foundry_review:
+    if project is None or a.foundry_goal or a.foundry_review or a.foundry_analyze:
         foundry_result = handle_mode(a, ap, **({"project": project} if project is not None else {"project_adapter": project_adapter}))
     if foundry_result is not None:
         return foundry_result

@@ -221,10 +221,13 @@ def message_recipients_for_request(request: dict) -> list[str]:
 def response_contract(kind: str, message_recipients=None, *, correction_routing=False, artifact_delivery=False, expert_consultation=False, operator_input=False, member_tier_decisions=(), review_field_reads=False, goal_completion=False) -> dict:
     """Return a fresh role contract, optionally bound to one graph recipient roster."""
     contracts = {"plan": _PLAN, "analyse": _ANALYSIS, "synthesize": _SYNTHESIS,
-                 "solution": _SOLUTION, "review": _REVIEW, "coordinate": _COORDINATE}
+                 "solution": _SOLUTION, "investigation": _SOLUTION, "review": _REVIEW, "coordinate": _COORDINATE}
     if kind not in contracts:
         raise CollaborationError("unknown model request kind")
     contract = copy.deepcopy(contracts[kind])
+    if kind == "investigation":
+        # A factual audit can establish that the project needs no change.
+        del contract["properties"]["work_packages"]["minItems"]
     if kind == 'coordinate' and goal_completion:
         contract['properties']['remaining_work'] = {'type': 'array', 'items': _STRING}
         contract['required'].append('remaining_work')

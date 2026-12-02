@@ -186,32 +186,34 @@ def reviewers(checkpoint, saved, *, role, provider, migrate, completed=(), exclu
             continue
         current = transfers.get(name, [base[int(name[-1])]])[-1]
         backend = provider or current.get('backend', 'codex')
-        if role == name and provider == "agy" and current.get("backend") != "agy":
-            from ._compute_selection import AGY_MODEL, named_reviewer
-            peer_index = 1 - int(name[-1])
-            peer = transfers.get("review-" + str(peer_index), [base[peer_index]])[-1]
-            occupied = {review_model_id(m) for m in [*excluded, peer.get("model")] if m}
-            replacement = next((m for m in (AGY_MODEL, "gemini-4-carbon-high") if review_model_id(m) not in occupied), None)
-            if not replacement:
-                raise ValueError("no independent AGY reviewer is available for this transfer")
-            chosen = assignment(backend, previous=named_reviewer(replacement))
-        elif (role == name and provider and current.get('model') and review_model_id(current['model']) in
-                {review_model_id(m) for m in excluded}):
-            peer_index = 1 - int(name[-1])
-            peer = transfers.get('review-' + str(peer_index), [base[peer_index]])[-1]
-            # The operator requested one replacement. Reserve the unchanged peer.
-            slot = {k: current[k] for k in ('backend', 'model', 'effort') if k in current}
-            reserved = [peer['model']] if peer.get('model') else []
-            choice, = independent_reviewers([slot, slot], [*excluded, *reserved],
-                                            available_backends={provider}, count=1)
-            chosen = assignment(backend, previous=choice)
-        elif provider == current.get('backend', 'codex') and not migrate:
-            # Retrying an already accepted transfer keeps its resolved model.
+        same_provider = backend == current.get('backend', 'codex')
+        occupied = list(excluded)
+        peer_index = 1 - int(name[-1])
+        peer = transfers.get('review-' + str(peer_index), [base[peer_index]])[-1]
+        if peer.get('model'):
+            occupied.append(peer['model'])
+        blocked = {review_model_id(m) for m in occupied}
+        single_transfer = role == name and provider is not None
+        needs_replacement = (single_transfer and current.get('model')
+                             and review_model_id(current['model']) in blocked)
+        if provider and same_provider and not migrate and not needs_replacement:
             if name in transfers:
                 continue
             raise ValueError('reviewer already uses that provider; use ordinary recovery')
-        else:
-            chosen = assignment(backend, previous=current if backend == current.get('backend', 'codex') else None)
+        chosen = assignment(backend, previous=current if same_provider else None)
+        if single_transfer and chosen.get('model') and review_model_id(chosen['model']) in blocked:
+            # Select against the destination's proposed model, including the peer's retained seat.
+            if backend == 'agy':
+                from ._compute_selection import AGY_MODEL, named_reviewer
+                replacement = next((m for m in (AGY_MODEL, "gemini-4-carbon-high")
+                                    if review_model_id(m) not in blocked), None)
+                if not replacement:
+                    raise ValueError("no independent AGY reviewer is available for this transfer")
+                choice = named_reviewer(replacement)
+            else:
+                slot = {k: chosen[k] for k in ('backend', 'model', 'effort') if k in chosen}
+                choice, = independent_reviewers([slot, slot], occupied, available_backends={backend}, count=1)
+            chosen = {**choice, 'executable': chosen['executable']}
         if migrate:
             chosen['runtime_transition'] = identity({'python': sys.executable, 'implementation': _native_adapter_sha256()})
         if chosen != current:

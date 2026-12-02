@@ -9,9 +9,9 @@ from ._model_catalogue import BACKEND, model
 from ._execution_plan_prompt import WAIT_GUIDANCE, EVIDENCE_GUIDANCE
 from ._execution_profile import CLAUDE_BASH_GUIDANCE
 
-ROLE_BY_KIND = {"plan": "planning", "analyse": "investigation", "synthesize": "synthesis",
+ROLE_BY_KIND = {"plan": "planning", "analyse": "investigation", "investigation": "investigation", "synthesize": "synthesis",
                 "solution": "solution", "review": "review"}
-ROLES = (*ROLE_BY_KIND.values(), "coding")
+ROLES = (*dict.fromkeys(ROLE_BY_KIND.values()), "coding")
 MEMBER_TIERS = {
     'claude': {'worker': 'sonnet', 'investigator': 'haiku', 'mechanical': 'haiku', 'expert': 'fable'},
     'codex': {'worker': 'sol', 'investigator': 'luna', 'mechanical': 'luna', 'expert': 'astra'},
