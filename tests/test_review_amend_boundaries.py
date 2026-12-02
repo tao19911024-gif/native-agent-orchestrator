@@ -122,7 +122,10 @@ def test_amendment_inherits_omitted_project_inputs(external, tmp_path, monkeypat
     monkeypatch.setattr(goal, '_run', run)
     if supplied == 'different':
         assert cli.main(argv) == 2
-        assert 'amendment project input differs from original run: preflight_input' in capsys.readouterr().err
+        error = capsys.readouterr().err
+        assert 'amendment project input differs from original run: preflight_input' in error
+        assert 'Omit --project-preflight-input' in error and f'expectHeadSha={base}' in error
+        assert str(prior / 'outcome.json') in error
         assert not received
     else:
         assert cli.main(argv) == 0

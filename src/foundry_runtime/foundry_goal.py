@@ -45,7 +45,11 @@ class InvalidReview(GoalBlocked):
     """The response needs replacement; the candidate itself remains usable."""
 
 
-class InvalidFieldRead(InvalidReview):
+class InvalidReviewAcknowledgement(InvalidReview):
+    """The selected reviewer must acknowledge the frozen packet and required fields."""
+
+
+class InvalidFieldRead(InvalidReviewAcknowledgement):
     """A required checkpoint value lacks a matching read acknowledgement."""
 
 
@@ -246,15 +250,19 @@ def _referenced_fields(context):
 
 def _validate_review(value, context):
     validate_response_shape(value, response_contract("review", correction_routing=context.get("correction_routing") is True, review_field_reads=context.get("review_field_reads") is True))
+    if value["candidate_commit"] != context["candidate_commit"]:
+        raise InvalidReview("review candidate commit differs from frozen candidate", "review_blocked")
+    expected_packet = _sha(_json_bytes(context))
+    if value["packet_sha256"] != expected_packet:
+        raise InvalidReviewAcknowledgement(
+            f"review packet digest differs: expected {expected_packet}, received {value['packet_sha256']}",
+            "review_blocked")
     if context.get('review_field_reads') is True:
         reads = value.get('read_fields', [])
         for field, pointer in _referenced_fields(context).items():
             expected = {'pointer': pointer, 'sha256': _sha(_json_bytes(context[field]))}
             if expected not in reads:
                 raise InvalidFieldRead('review required field unread or digest differs: ' + pointer, 'review_blocked')
-    if (value["candidate_commit"] != context["candidate_commit"]
-            or value["packet_sha256"] != _sha(_json_bytes(context))):
-        raise InvalidReview("review candidate/context identity differs", "review_blocked")
     if value["verdict"] == "PASS" and _blocking(value["findings"]):
         raise InvalidReview("PASS review carries a blocking finding", "review_blocked")
     if value["verdict"] == "BLOCK" and not _blocking(value["findings"]):
@@ -589,7 +597,15 @@ def prepare_goal(order: Path, evidence_dir: Path, executable: Path, *,
             if observed != prior["project_record"]:
                 fields = sorted(key for key in observed.keys() | prior["project_record"].keys()
                                 if observed.get(key) != prior["project_record"].get(key))
-                raise ValueError("amendment project input differs from original run: " + ", ".join(fields))
+                message = "amendment project input differs from original run: " + ", ".join(fields)
+                for key in ("preflight_input", "resume_preflight_input"):
+                    if key in fields:
+                        flag = "--project-" + key.replace("_", "-")
+                        message += f". Omit {flag} to reuse project_record.{key} from the run recorded by {kwargs['amend_from']}"
+                        frozen = prior["project_record"].get(key)
+                        if isinstance(frozen, dict) and isinstance(frozen.get("expectHeadSha"), str):
+                            message += f" (frozen expectHeadSha={frozen['expectHeadSha']})"
+                raise ValueError(message)
             kwargs["project_record"] = prior["project_record"]
         if prior.get("task_staffing"):
             kwargs["task_staffing"] = dict(prior["task_staffing"])
@@ -964,14 +980,14 @@ def _finish_review_owned(checkpoint, folder, *, resume=False, transfer_role=None
                 raise GoalBlocked('retained review is incomplete; no model calls were made', 'review_blocked')
             retry_lock = threading.Lock()
             def review_slot(name, request):
-                repeated_field_read = False
+                retried_acknowledgement = False
                 while True:
                     try:
                         return analyst(request)
-                    except InvalidFieldRead:
-                        if repeated_field_read or retained_only:
+                    except InvalidReviewAcknowledgement:
+                        if retried_acknowledgement or retained_only:
                             raise
-                        repeated_field_read = True
+                        retried_acknowledgement = True
                         analyst.reopen_slot(name)
                     except NativeError as error:
                         if retained_only:

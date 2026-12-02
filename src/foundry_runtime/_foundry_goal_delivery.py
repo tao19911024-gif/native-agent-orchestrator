@@ -17,7 +17,7 @@ STOP_OUTCOMES = {'input_required': ('coding needs an operator answer', 'awaiting
 from ._provider_stop import reported_stop
 
 
-def review_feedback(outcome_path):
+def review_feedback(outcome_path, *, recovery_goal=None):
     """Read a candidate's feedback and present its existing correction entry."""
     from . import foundry_goal as owner
     from ._foundry_cli_help import amendment_invocation, recovery_invocation
@@ -48,8 +48,10 @@ def review_feedback(outcome_path):
     if not outcome or outcome.get('review_completion_required'):
         view['continuation'] = {'status': 'review_completion_required'}
         try:
+            from ._foundry_goal_auto import active_round
+            _, current = active_round(path.parent, manifest)
             view['continuation']['invocation'] = recovery_invocation(
-                manifest['order']['path'], path.parent, manifest)
+                current['order']['path'], recovery_goal or path.parent, current)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             view['continuation']['reason'] = str(exc)
         if outcome and len(prior['reviews']) < 2:

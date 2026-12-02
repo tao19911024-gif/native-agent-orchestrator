@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0a132 — 2026-12-01
+
+- Retry the affected review seat once when the returned packet digest differs for the frozen candidate. A replacement must acknowledge the original packet and pass the complete review checks.
+- Amendment diagnostics identify the conflicting preflight option and the original run. Omitting the option restores its frozen input.
+- Recovery receipts provide the continuation command for the recorded phase and runtime.
+
 ## 0.1.0a131 — 2026-11-29
 
 - Adaptive executors see eligible member models before delegation. The dispatch and resume prompts use the frozen review seats and recorded authors to distinguish implementation, lookup and independent team review.

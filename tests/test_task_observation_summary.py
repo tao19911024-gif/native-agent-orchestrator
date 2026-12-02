@@ -285,18 +285,53 @@ def test_review_in_progress_does_not_report_old_outcome_as_returned(observed):
     assert summary['worker_wait']['observation'] == 'unconfirmed'
 
 
-def test_input_wait_exposes_existing_recorded_answer_invocation(observed):
+def test_input_wait_exposes_existing_recorded_answer_invocation(observed, capsys):
+    from foundry_runtime.foundry_entry import _print_report
     folder, manifest, _ = observed
     manifest['runtime_provenance']['python'] = 'recorded-python'
     manifest['project_record'] = {'context': {'descriptor': 'project.json'}}
     manifest['manager_phase'] = 'awaiting_input'
     save(folder / 'manifest.json', manifest)
-    save(folder / 'outcome.json', {'status': 'awaiting_input'})
+    outcome = {'status': 'awaiting_input'}
+    save(folder / 'outcome.json', outcome)
     summary = followup.status(folder)['summary']
     assert summary['next_action'] == 'answer_input_request'
     assert summary['waiting_for'] == 'operator'
     assert '--recover-goal' in summary['next_invocation']['argv']
     assert summary['next_invocation']['argv'][0] == 'recorded-python'
+    assert summary['next_invocation']['argv'][-2:] == ['--prompt-file', '<answer.md>']
+    assert summary['next_invocation']['required_inputs']['prompt_file']['powershell_variable'] == 'PromptFile'
+    _print_report(outcome, goal=folder)
+    printed = json.loads(capsys.readouterr().out)
+    assert printed['recovery_action'] == 'answer_input_request'
+    assert printed['next_invocation'] == summary['next_invocation']
+    assert json.loads((folder / 'outcome.json').read_bytes()) == outcome
+
+
+@pytest.mark.parametrize('partly_reviewed', [False, True])
+def test_interrupted_round_review_uses_owning_goal(observed, monkeypatch, partly_reviewed):
+    from foundry_runtime import _executor_lifecycle, foundry_goal
+    active, manifest, _ = observed
+    root = active.parent
+    review = active / 'review-checkpoint.json'
+    save(review, {'context': {'candidate_commit': 'candidate'}})
+    save(active / 'manifest.json', {**manifest, 'manager_phase': 'review_pending',
+        'project_record': {'context': {'descriptor': 'project.json'}},
+        'runtime_provenance': {'python': 'retained-python'},
+        'review_checkpoint': foundry_goal._fact(review)})
+    save(root / 'manifest.json', {'mode': 'auto-amend', 'run_id': 'root',
+        'order': manifest['order'], 'active_round': str(active)})
+    if partly_reviewed:
+        save(active / 'outcome.json', {'status': 'review_blocked', 'review_completion_required': True})
+    assert followup.status(root)['summary']['next_invocation'] is None
+    monkeypatch.setattr(_executor_lifecycle, 'observe_locked_byte', lambda *a: {'state': 'released'})
+    summary = followup.status(root)['summary']
+    assert summary['next_action'] == 'resume_review'
+    assert summary['review_completion_required'] is True
+    command = summary['next_invocation']['argv']
+    assert command[:5] == ['retained-python', '-m', 'foundry_runtime', '--project-config', 'project.json']
+    assert command[-2:] == ['--recover-goal', str(root)]
+    assert '--prompt-file' not in command and '--project-preflight-input' not in command
 
 
 def test_cli_prints_exact_goal_summary_without_full_observations(observed, capsys):

@@ -14,7 +14,16 @@ from ._compute_selection import (REVIEW_PROFILES, review_assignments, TASK_KINDS
                                 resolve_native_team, is_managed)
 
 
-def _print_report(value) -> None:
+def _print_report(value, *, goal=None) -> None:
+    if goal and value.get('status') in ('awaiting_input', 'coding_incomplete', 'review_blocked'):
+        from ._followup import status
+        try:
+            summary = status(goal)['summary']
+            if summary.get('next_invocation'):
+                value = {**value, 'recovery_action': summary['next_action'],
+                         'next_invocation': summary['next_invocation']}
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            print('Read the exact goal status for recovery: ' + str(exc), file=sys.stderr)
     encoding = getattr(sys.stdout, "encoding", None)
     ensure_ascii = bool(encoding and not encoding.lower().replace("-", "").startswith("utf"))
     print(json.dumps(value, ensure_ascii=ensure_ascii, indent=2, sort_keys=True))
@@ -275,7 +284,7 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
             announce_recovery_failure(order, recovery, prompt_file=getattr(a, 'prompt_file', None))
             announce_review_recovery(order, recovery)
             return 2
-        _print_report(result)
+        _print_report(result, goal=Path(recovery))
         return 0 if result.get("status") in {"candidate_verified", "project_handoff"} else 2
     evidence = None
     try:
@@ -557,5 +566,5 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
     if getattr(a, '_prepare_goal', False):
         a._prepared_goal = result
         return 0
-    _print_report(result)
+    _print_report(result, goal=evidence)
     return 0 if result.get("status") in {"ready", "candidate_verified", "project_handoff"} else 2

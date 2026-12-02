@@ -110,7 +110,7 @@ def test_long_fields_are_readable_from_the_retained_checkpoint(tmp_path, backend
     verdict = {'candidate_commit': context['candidate_commit'], 'packet_sha256': envelope['packet_sha256'],
                'verdict': 'PASS', 'findings': []}
     goal._validate_review(verdict, context)
-    with pytest.raises(goal.InvalidReview, match='identity differs'):
+    with pytest.raises(goal.InvalidReviewAcknowledgement, match='packet digest differs'):
         goal._validate_review({**verdict, 'packet_sha256': goal._sha(goal._json_bytes(envelope['packet']))},
                               context)
     assert envelope['packet']['project_review'] == context['project_review']
@@ -135,9 +135,9 @@ def test_short_context_and_legacy_requests_keep_inline_rendering(tmp_path, backe
     assert old['packet'] == context and 'context_reference' not in old
 
 
-@pytest.mark.parametrize('field_errors', [0, 1, 2])
+@pytest.mark.parametrize('field_errors,wrong_packet', [(0, False), (1, False), (2, False), (1, True), (2, True)])
 def test_goal_recovery_reuses_completed_review_with_the_same_context_reference(
-        external, tmp_path, monkeypatch, capsys, field_errors):
+        external, tmp_path, monkeypatch, capsys, field_errors, wrong_packet):
     from foundry_runtime import foundry_native as native, _code_index
     tree, scope, order, workers = external
     order.write_text('Implement the complete contract.\n' * 400 + 'FINAL_REQUIREMENT', encoding='utf-8')
@@ -164,7 +164,10 @@ def test_goal_recovery_reuses_completed_review_with_the_same_context_reference(
         sid = f'00000000-0000-4000-8000-{slot + 1:012d}'
         rows = [{'type': 'thread.started', 'thread_id': sid}, {'type': 'turn.started'}]
         if slot == 1 and sum(s == 1 for s, _ in calls) <= field_errors:
-            result['read_fields'][0]['sha256'] = '0' * 64
+            if wrong_packet:
+                result['packet_sha256'] = '0' * 64
+            else:
+                result['read_fields'][0]['sha256'] = '0' * 64
         if slot == 1 and not recovering and not field_errors:
             rows.append({'type': 'turn.failed', 'error': {'message': 'fixture interrupted review'}})
         else:
@@ -196,7 +199,7 @@ def test_goal_recovery_reuses_completed_review_with_the_same_context_reference(
         assert sorted(s for s, _ in calls) == [0, 1, 1]
         return
     before_recovery = [0, 1, 1] if field_errors else [0, 1]
-    with pytest.raises(goal.InvalidFieldRead if field_errors else native.NativeError) as interrupted:
+    with pytest.raises(goal.InvalidReviewAcknowledgement if field_errors else native.NativeError) as interrupted:
         run()
     checkpoint = folder / 'review-checkpoint.json'
     before = checkpoint.read_bytes()

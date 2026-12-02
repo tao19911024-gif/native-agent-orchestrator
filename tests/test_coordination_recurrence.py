@@ -201,5 +201,6 @@ def test_implicit_recovery_mode_reaches_recorded_runtime(monkeypatch):
         {'status': 'ready', 'runtime_python': str(Path(sys.executable).with_name('recorded.exe'))})
     forwarded = []
     monkeypatch.setattr(preflight, 'execute_recorded', lambda plan, argv, **kwargs: forwarded.extend(argv) or 0)
-    assert cli.main(['--recover-goal', 'retained-goal']) == 0
-    assert forwarded == ['--recover-goal', 'retained-goal', '--foundry-goal']
+    argv = ['--recover-goal', 'retained-goal', '--order', 'order.md', '--project-config', 'project.json']
+    assert cli.main(argv.copy()) == 0
+    assert forwarded == [*argv, '--foundry-goal']
