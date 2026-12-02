@@ -7,8 +7,7 @@ source = Path.cwd() / 'AGENTS.md'
 script = scratch / 'inspect.py'
 script.write_text('from pathlib import Path\nimport sys\nprint(Path(sys.argv[1]).read_text())')
 finding = subprocess.check_output([sys.executable, '-B', str(script), str(source)], cwd=scratch, text=True).strip()
-result = {'architecture': finding, 'work_packages': [{'id': 'A', 'objective': 'Verify', 'depends_on': [],
-          'acceptance': 'Verified'}], 'source_refs': [], 'unresolved': []}
+result = {'architecture': finding, 'work_packages': [], 'source_refs': [], 'unresolved': []}
 sid = '00000000-0000-0000-0000-000000000001'
 if sys.argv[1] == 'codex':
     events = [{'type': 'thread.started', 'thread_id': sid}, {'type': 'turn.started'},

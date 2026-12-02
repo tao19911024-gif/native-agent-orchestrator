@@ -97,6 +97,62 @@ def test_descriptor_analysis_reports_scratch_investigation(external, monkeypatch
     assert json.loads(next(folder.rglob("receipt.json")).read_bytes())["outcome"] == "success"
     assert subprocess.check_output(status) == before
     assert not launches
+    assert report["result"]["work_packages"] == []
+    # A published receipt survives loss of the summary, scratch files and CLI.
+    (folder / "analysis.json").unlink()
+    (folder / "scratch" / "inspect.py").unlink()
+    binary.unlink()
+    monkeypatch.setattr(foundry_native.OwnedProcess, "spawn", lambda *a, **kw: pytest.fail("replay spawned"))
+    monkeypatch.setenv("FOUNDRY_HOSTED_DIRECTORY", str(folder / "unexpected-host"))
+    read = ["--project-config", str(project.path), "--order", str(order), "--foundry-analyze",
+            "--analysis-evidence", str(folder), "--retained-only"]
+    assert cli.main(read) == 0
+    restored = json.loads(capsys.readouterr().out)
+    assert restored["result"] == report["result"]
+    assert restored["native"]["calls"][0]["usage"] == report["native"]["calls"][0]["usage"]
+    assert not (folder / "analysis.json").exists()
+    original = order.read_bytes()
+    order.write_bytes(original + b"changed")
+    assert cli.main(read) == 2
+    assert not capsys.readouterr().out
+    order.write_bytes(original)
+    stream = next(folder.rglob("stdout.jsonl"))
+    with stream.open("ab") as out:
+        out.write(b"changed")
+    assert cli.main(read) == 2
+    assert not capsys.readouterr().out
+
+
+def test_read_legacy_solution_receipt(external, monkeypatch):
+    import hashlib
+    from foundry_runtime import _foundry_analysis, foundry_native
+    from foundry_runtime.foundry_collaboration import response_contract
+    tree, project, order, _ = external
+    raw = b"\xef\xbb\xbfCheck the rule.\r\nKeep the evidence.\r\n"
+    order.write_bytes(raw)
+    request = {"kind": "solution", "packet": {"original_order": order.read_text(encoding="utf-8-sig")},
+               "response_contract": response_contract("solution"), "call_id": hashlib.sha256(raw).hexdigest()}
+    result = {"architecture": "Existing report", "source_refs": [], "unresolved": [],
+              "work_packages": [{"id": "A", "objective": "Check", "depends_on": [], "acceptance": "Verified"}]}
+    events = [{"type": "thread.started", "thread_id": "00000000-0000-0000-0000-000000000001"},
+              {"type": "turn.started"},
+              {"type": "item.completed", "item": {"type": "agent_message", "id": "1", "text": json.dumps(result)}},
+              {"type": "turn.completed", "usage": {"input_tokens": 5, "cached_input_tokens": 0, "output_tokens": 3}}]
+    spawn = foundry_native.OwnedProcess.spawn
+    payload = "\n".join(map(json.dumps, events))
+    monkeypatch.setattr(foundry_native.OwnedProcess, "spawn", lambda argv, **kw: spawn(
+        [sys.executable, "-B", "-c", "import sys; sys.stdin.buffer.read(); print(" + repr(payload) + ")"], **kw))
+    folder = project.evidence(order) / "old"
+    analyst = foundry_native.NativeAnalyst(Path(sys.executable), folder, workspace=tree)
+    assert analyst(request) == result
+    assert _foundry_analysis.retained_report(order, folder, tree)["result"] == result
+
+
+def test_investigation_inherits_frozen_investigation_role():
+    from foundry_runtime._compute_selection import compute_for_kind, ROLES
+    roles = (("investigation", "selected-model", "high"),)
+    assert compute_for_kind(roles, "investigation", {}) == compute_for_kind(roles, "analyse", {})
+    assert ROLES.count("investigation") == 1
 
 
 def test_descriptor_analysis_scope(external, capsys):

@@ -179,7 +179,7 @@ def inspect_call(cls, evidence_dir, request, workspace, settings):
     from .foundry_native import NativeError, NativeSchemaError, _call_folder, _json, compute_owner, compute_kwargs, _allocation_contract
     folder = Path(evidence_dir).resolve()
     policy = _json((folder / 'native-manifest.json').read_bytes())
-    if (policy.get('schema_version') not in (6, 7) or request.get('kind') not in {'review', 'coordinate'}
+    if (policy.get('schema_version') not in (6, 7) or request.get('kind') not in {'review', 'coordinate', 'solution', 'investigation'}
             or policy.get('workspace') != str(Path(workspace).resolve())):
         raise NativeError('native history does not describe this workspace')
     reader = object.__new__(cls)

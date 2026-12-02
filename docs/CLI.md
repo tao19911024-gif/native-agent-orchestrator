@@ -57,6 +57,21 @@ selects the current model at high effort unless `--analyst-effort` is supplied.
 An explicit native Codex model ID requires an effort. Descriptor-based investigation
 runs independently of dispatch preflight and project acceptance.
 
+An investigation may conclude that the project needs no changes. Its report includes
+the conclusion, source references, unresolved questions and any proposed work packages.
+Each native call records the usage reported by its provider.
+
+To read the historical result, supply the original order and the exact run directory
+printed at launch. Foundry verifies the settled receipt and native output before
+returning the report on stdout. This also works when the summary file is missing.
+
+```powershell
+& $RuntimePython -I -m foundry_runtime --project-config $ProjectConfig `
+  --order $TaskOrder --foundry-analyze --analysis-evidence $RunDirectory --retained-only
+```
+
+Use a fresh investigation to assess changes made after the recorded run.
+
 ### Dispatch an order
 
 ```powershell

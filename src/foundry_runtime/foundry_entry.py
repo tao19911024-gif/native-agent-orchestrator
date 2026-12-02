@@ -67,7 +67,7 @@ def add_arguments(ap) -> None:
     ap.add_argument("--order-revision", help="operator decision binding exact old/new contract bytes for an unfinished manager --recover-goal")
     ap.add_argument('--upgrade-runtime', help='at a settled goal boundary, start the next round on current, an installed version, or an interpreter path')
     ap.add_argument('--upgrade-requested-runtime', help=argparse.SUPPRESS)
-    ap.add_argument("--retained-only", action="store_true", help="with --recover-goal, recover completed historical reviews without model calls or project acceptance")
+    ap.add_argument("--retained-only", action="store_true", help="read completed historical reviews with --recover-goal or a completed investigation with --foundry-analyze --analysis-evidence")
     ap.add_argument("--goal-evidence")
     ap.add_argument('--time-budget-minutes', type=int, metavar='MINUTES',
                     help='wall-clock reporting budget for a new goal; execution continues after the budget')
@@ -132,8 +132,8 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
     recovery = getattr(a, "recover_goal", None)
     if getattr(a, 'disposable_scratch_explicit', False) and (not a.foundry_goal or recovery or amend_from):
         ap.error('--disposable-scratch applies only to a new --foundry-goal')
-    if getattr(a, 'retained_only', False) and not recovery:
-        ap.error('--retained-only requires --recover-goal')
+    if getattr(a, 'retained_only', False) and not (recovery or a.foundry_analyze):
+        ap.error('--retained-only requires --recover-goal or --foundry-analyze')
     recovery_file = getattr(a, "recovery_file", None)
     order_revision_file = getattr(a, 'order_revision', None)
     if order_revision_file and not (a.foundry_goal and recovery):
@@ -233,6 +233,18 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
     if review and not all((a.worktree, a.review_base, a.review_head)):
         ap.error("--foundry-review requires --worktree, --review-base and --review-head")
     order = Path(a.order).resolve()
+    if a.foundry_analyze and a.retained_only:
+        if project is None or not a.analysis_evidence:
+            ap.error("retained investigation requires --project-config and --analysis-evidence")
+        if any((a.provider, a.analyst_backend, a.analyst_exe, a.analyst_model, a.analyst_effort)):
+            ap.error("retained investigation uses the recorded analyst assignment")
+        from ._foundry_analysis import retained_report
+        try:
+            _print_report(retained_report(order, Path(a.analysis_evidence).resolve(), project.workspace))
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
+            print(f"Cannot read retained investigation: {exc}", file=sys.stderr)
+            return 2
+        return 0
     from ._foundry_cli_help import announce_review_recovery
     if project is None:
         record_foundry_location = project_adapter.record_foundry_location
@@ -508,6 +520,7 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
         elif a.foundry_analyze:
             from ._foundry_analysis import analyze_order
             evidence = Path(a.analysis_evidence).resolve() if a.analysis_evidence else evidence_for(order, "analysis")
+            print("Investigation evidence: " + str(evidence), file=sys.stderr, flush=True)
             if project is None:
                 admission = evidence.with_name(evidence.name + "-predispatch")
                 if not project_adapter.goal_admission(order, workspace, admission, **({"provider": provider} if provider else {})):

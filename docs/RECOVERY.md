@@ -272,6 +272,10 @@ including recovery after interrupted checkpoint publication.
 Standalone review keeps its declared author-model exclusions when reviewers
 resume or transfer providers. Select a reviewer outside those recorded authors;
 the same independence rule applies before issuing the resumed review request.
+For a single-seat provider transfer, Foundry checks the destination model against
+the recorded authors and the other seat. When the provider's default conflicts,
+it selects an eligible model from that provider. The other seat keeps its assignment
+and any completed verdict. A provider with no eligible model yields a refusal.
 
 Review launch and recovery use the same recorded model-selection policy.
 When frozen default assignments conflict with observed implementation or

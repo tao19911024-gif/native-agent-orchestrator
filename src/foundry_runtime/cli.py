@@ -125,7 +125,7 @@ def main(argv=None, *, project_adapter=None) -> int:
     launch_scope = getattr(selected, "launch_scope", nullcontext)
     with adapter_scope(selected), catalogue_scope(selected.catalogue_cache), launch_scope(), recovery_preflight.launch_scope(
             recovery_plan.get('environment', {}) if recovery_plan and recovery_plan['status'] in {'ready', 'reconciliation_required'} else {}):
-        if a.hosted:
+        if a.hosted and not (a.foundry_analyze and a.retained_only):
             if a.steer or not (a.order or a.resume or a.recover_goal or a.amend_from):
                 ap.error('--hosted requires a dispatch or explicit recovery, not a status/steering command')
             from ._hosted import submit
