@@ -351,6 +351,10 @@ retains its failure outcome. Review completion still requires the native
 terminal event and validated result. A successful sibling's result is retained
 when the other reviewer fails.
 
+A reviewer that identifies the frozen candidate but returns an incorrect packet or required field digest receives one replacement attempt for that seat. The replacement must pass all review checks. A different candidate blocks the review immediately.
+
+Amendments inherit the recorded project preflight inputs. Omit the conflicting preflight option to reuse the original value when the integration branch has advanced.
+
 Execution and recovery contracts are implemented by
 [`resume_argv` and `status`](../src/foundry_runtime/_project_status.py),
 [`prepare`](../src/foundry_runtime/_foundry_recovery_preflight.py), and
