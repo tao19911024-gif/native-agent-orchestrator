@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0a133 — 2026-12-02
+
+- Project descriptors support standalone investigations with a per-run directory for scripts and outputs. A completed investigation can be read from its verified receipt after an interrupted report write.
+- Reviewer transfers select a destination model independently of the candidate authors and the other review seat.
+- Managers specify how each assigned deliverable can be verified and give the execution lead responsibility for checking shared behavior across affected entry points.
+
 ## 0.1.0a132 — 2026-12-01
 
 - Retry the affected review seat once when the returned packet digest differs for the frozen candidate. A replacement must acknowledge the original packet and pass the complete review checks.

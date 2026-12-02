@@ -95,7 +95,10 @@ def build_prompt(request, backend, native_error, *, max_input_bytes=RENDERED_REQ
             instruction += (
                 ' You retain coordination throughout execution. Delegate one bounded deliverable or '
                 'a set of independent bounded deliverables, with ownership, settled design decisions, '
-                'required evidence and an explicit handback boundary. Do not delegate the whole '
+                'required evidence and an explicit handback boundary. State how each deliverable '
+                'can be verified and let the worker root choose staffing. When several deliverables '
+                'affect the same behavior, assign the worker root one end-to-end acceptance check '
+                'covering the affected entry points before handback. Do not delegate the whole '
                 'unresolved multi-module goal or your design/readiness authority to the worker root. '
                 'The worker returns results and questions to this conversation after that boundary; '
                 'then inspect the new evidence, settle design questions (consulting the existing expert '
