@@ -38,6 +38,27 @@ the task. See [task observation](TASK_OBSERVATION.md).
 
 ## Execute one task
 
+### Investigate a project
+
+```powershell
+& $RuntimePython -I -m foundry_runtime --project-config $ProjectConfig `
+  --order $TaskOrder --foundry-analyze --analyst-backend codex --analyst-model astra
+```
+
+The analyst inspects the descriptor's workspace and returns a structured report on stdout.
+Foundry saves the same report as `analysis.json` under
+`evidence_root/<order key>/analysis-<run ID>/`. Use `--analysis-evidence` for a specific
+new directory beneath the evidence root. The analyst may write and execute investigation
+scripts in the run's `scratch/` directory. The order authorizes inspection of project
+files and leaves source changes to a development task. Native tool permissions still apply.
+
+Choose `codex` or `claude` with `--analyst-backend`. A catalogue tier such as `astra`
+selects the current model at high effort unless `--analyst-effort` is supplied.
+An explicit native Codex model ID requires an effort. Descriptor-based investigation
+runs independently of dispatch preflight and project acceptance.
+
+### Dispatch an order
+
 ```powershell
 & $RuntimePython -I -m foundry_runtime --project-config $ProjectConfig `
   --order $TaskOrder --tag TASK1 --provider codex --launcher exec

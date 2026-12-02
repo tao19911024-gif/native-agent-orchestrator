@@ -416,6 +416,11 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
             a.analyst_model, a.analyst_effort = profile_pair(DEFAULT_GOAL_PROFILE, "review")
         if provider == "claude" and a.foundry_analyze and not (a.analyst_model or a.analyst_effort):
             a.analyst_model, a.analyst_effort = model("sonnet"), "high"
+        if a.foundry_analyze and a.analyst_model in BACKEND:
+            if BACKEND[a.analyst_model] != backend:
+                raise ValueError("--analyst-model tier must match the analyst backend")
+            a.analyst_model = model(a.analyst_model)
+            a.analyst_effort = a.analyst_effort or "high"
         # Diagnose incomplete assignments before spending a predispatch model call.
         compute_kwargs(a.analyst_model, a.analyst_effort, backend=backend)
         selected = {"review" if review or a.foundry_goal else "analysis": {
@@ -503,9 +508,10 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
         elif a.foundry_analyze:
             from ._foundry_analysis import analyze_order
             evidence = Path(a.analysis_evidence).resolve() if a.analysis_evidence else evidence_for(order, "analysis")
-            admission = evidence.with_name(evidence.name + "-predispatch")
-            if not project_adapter.goal_admission(order, workspace, admission, **({"provider": provider} if provider else {})):
-                return 3
+            if project is None:
+                admission = evidence.with_name(evidence.name + "-predispatch")
+                if not project_adapter.goal_admission(order, workspace, admission, **({"provider": provider} if provider else {})):
+                    return 3
             result = analyze_order(order, evidence, workspace, executable,
                                    backend=backend, model=a.analyst_model,
                                    effort=a.analyst_effort)

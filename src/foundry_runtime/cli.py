@@ -204,7 +204,7 @@ def _selected_main(owner, a, ap, project, project_adapter):
             ap.error("--answer-from and --answer-file require --resume together, without --predispatch-receipt")
 
     foundry_result = None
-    if project is None or a.foundry_goal or a.foundry_review:
+    if project is None or a.foundry_goal or a.foundry_review or a.foundry_analyze:
         foundry_result = handle_mode(a, ap, **({"project": project} if project is not None else {"project_adapter": project_adapter}))
     if foundry_result is not None:
         return foundry_result

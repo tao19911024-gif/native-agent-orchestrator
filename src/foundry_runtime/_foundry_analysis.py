@@ -10,6 +10,7 @@ def analyze_order(order: Path, evidence_dir: Path, workspace: Path, executable: 
     """Let one native agent inspect the repository and propose the work."""
     from .foundry_collaboration import response_contract
     from .foundry_native import NativeAnalyst
+    scratch = evidence_dir.resolve() / "scratch"
     request = {
         "kind": "solution",
         "packet": {"original_order": order.read_text(encoding="utf-8-sig")},
@@ -21,6 +22,15 @@ def analyze_order(order: Path, evidence_dir: Path, workspace: Path, executable: 
                             timeout_seconds=900,
                             **compute_kwargs(model, effort, backend=backend))
     try:
+        if not resume:
+            scratch.mkdir()
+        if scratch.is_dir():
+            request["packet"]["investigation"] = {
+                "scratch": str(scratch),
+                "instructions": "Inspect the target project without changing its source or Git state. "
+                                "Write and run investigation scripts in scratch. Direct generated files, "
+                                "test outputs and caches there. Report findings with their evidence.",
+            }
         result = analyst(request)
         snapshot = analyst.drain()
     except BaseException as exc:

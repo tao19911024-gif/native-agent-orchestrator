@@ -272,14 +272,15 @@ def select_cli(args, parser):
     """Choose project context before PDCL route policy, never start an executor."""
     if not args.project_config:
         return None
-    if (sum(bool(mode) for mode in (args.order, args.resume, args.steer)) != 1 or args.foundry_analyze or args.foundry_usage
+    if (sum(bool(mode) for mode in (args.order, args.resume, args.steer)) != 1 or args.foundry_usage
             or args.answer_from or args.answer_file or args.predispatch_receipt):
-        parser.error("project execution supports order/resume/steer and goal/review; project rules own admission and acceptance")
+        parser.error("project execution requires one order/resume/steer operation; project rules own admission and acceptance")
     goal_only = ("amend_from", "coding_session", "review_base", "review_head", "goal_evidence",
-                 "analysis_evidence", "analyst_backend", "analyst_exe", "analyst_model", "analyst_effort",
                  "review_profile", "auto_amend_model", "auto_amend_effort", "compute_profile",
                  "task_kind", "print_staffing", "team_profile", "manager_profile",
                  "handoff_provider", "handoff_role", "migrate_runtime")
+    if not args.foundry_analyze:
+        goal_only += ("analysis_evidence", "analyst_backend", "analyst_exe", "analyst_model", "analyst_effort")
     if not (args.foundry_goal or args.foundry_review) and any(getattr(args, name, None) is not None and getattr(args, name) is not False for name in goal_only):
         parser.error("project direct execution does not yet support goal/review/team options")
     if args.resume and not args.tag:
@@ -296,6 +297,10 @@ def select_cli(args, parser):
             raise ValueError("project preflight input must be a JSON object")
         if args.worktree and Path(args.worktree).resolve() != selected.workspace.resolve():
             raise ValueError("--worktree differs from project descriptor")
+        if args.foundry_analyze and args.analysis_evidence:
+            root = Path(selected.project["evidence_root"]).resolve()
+            if root not in Path(args.analysis_evidence).resolve().parents:
+                raise ValueError("--analysis-evidence must be under the project evidence_root")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     args.worktree = str(selected.workspace)
