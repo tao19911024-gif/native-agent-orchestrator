@@ -109,6 +109,11 @@ use a Claude Opus manager and require both authenticated native clients; see
 [role selection](CONFIGURATION.md#provider-selection).
 `--goal-evidence` names the exact directory retained for this goal.
 
+The first review covers the full candidate. By default, correction rounds
+review changes since the previously reviewed candidate and recheck outstanding
+findings. Add `--review-scope full` to a goal to review its full range on every
+round. See [review scope and receipts](REVIEW_CONTEXT.md#scope-of-a-correction).
+
 To inspect staffing before launching the same new goal, add `--print-staffing`.
 It resolves models through the installed clients and returns before admission,
 coding, or review. `--task-kind` and `--compute-profile` select staffing; their

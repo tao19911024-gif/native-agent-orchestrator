@@ -4,6 +4,11 @@ Native Agent Orchestrator combines a coordinator with a durable task lifecycle. 
 Codex and Claude clients perform model execution and provider-native delegation.
 The runtime records custody, continuation, review results, usage, and result receipts.
 
+Both independent reviewers consume the range frozen in the goal's review
+checkpoint. Amendments derive their range from the preceding reviewed candidate.
+Project acceptance retains its full candidate baseline. See
+[review context](REVIEW_CONTEXT.md#scope-of-a-correction).
+
 Explicit disposable storage is registered in the owning goal manifest by
 `--disposable-scratch` or the project's new-goal default. Projects can place
 registered scratch on a separate volume from the evidence root. The goal records reclamation in the existing usage

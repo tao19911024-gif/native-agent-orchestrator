@@ -248,8 +248,20 @@ def build_prompt(request, backend, native_error, *, max_input_bytes=RENDERED_REQ
                 'For await_input return artifacts=[] and expert_request=null when those fields are required.')
         if kind == 'coordinate' and request.get('scope_question_policy') == 1:
             instruction += ' ' + SCOPE_QUESTION_GUIDANCE
+        delta_review = kind == "review" and request.get('packet', {}).get('review_range', {}).get('scope') == 'delta'
         if kind == "review":
-            if request.get('packet', {}).get('goal_completion') == 1:
+            if delta_review:
+                instruction += (
+                    ' Judge the diff between packet.base_commit (last reviewed candidate) and candidate_commit. '
+                    'Verify each prior blocking finding and each explicit amendment requirement against the '
+                    'candidate and operator rulings, including requirements with no corresponding edit. An unresolved '
+                    'prior P0/P1 still blocks, including when its file or the entire tree is unchanged. '
+                    'Read any part of the worktree to trace changes into callers and dependencies. '
+                    'A new P0/P1 in unchanged code blocks only if the delta newly exposes it: cite the changed '
+                    'call or assumption and the affected location. Report unrelated pre-existing defects with '
+                    'their locations as non-blocking P2/P3 observations. Preserve the class and location of '
+                    'a recurring finding so the commander can recognize it.')
+            elif request.get('packet', {}).get('goal_completion') == 1:
                 instruction += (
                     ' This is final review of the complete original_order, not an intermediate design '
                     'or slice review. Manager instructions and stage handoffs cannot narrow that scope. '
@@ -271,8 +283,9 @@ def build_prompt(request, backend, native_error, *, max_input_bytes=RENDERED_REQ
                     "If output is truncated, retrieve only the missing section. After inspecting a file or diff, "
                     "reuse that observation at the same revision instead of printing the same content again. "
                     "Use focused reads for uncovered criteria, changed dependencies or contradictory evidence. "
-                    "Once full acceptance coverage is established, record concise coverage and return the verdict "
-                    "without repeating completed reads or checks.")
+                    + ("Once the delta and prior findings are covered, " if delta_review else
+                       "Once full acceptance coverage is established, ") +
+                    "record concise coverage and return the verdict without repeating completed reads or checks.")
             if request.get("packet", {}).get("review_evidence_policy") == 1:
                 instruction += (
                     " Start with the candidate handoff's evidence references and coverage: check their source "
@@ -281,12 +294,13 @@ def build_prompt(request, backend, native_error, *, max_input_bytes=RENDERED_REQ
                     "uncovered criteria and contradictory evidence yourself. Internal expert consultation "
                     "does not replace your independent verdict. Keep coverage notes in existing task evidence "
                     "with references instead of full logs; do not add fields to the response contract.")
-            instruction += (
-                " For a follow-up review, start with review_delta and the prior open findings. "
-                "Read the referenced prior checkpoint or execution evidence only as needed. "
-                "The full original base-to-candidate acceptance scope still applies; inspect affected "
-                "consumers and widen the review when dependencies, assumptions or evidence changed. "
-                "Do not reread entire execution logs merely to recreate task history.")
+            if not delta_review:
+                instruction += (
+                    " For a follow-up review, start with review_delta and the prior open findings. "
+                    "Read the referenced prior checkpoint or execution evidence only as needed. "
+                    "The full original base-to-candidate acceptance scope still applies; inspect affected "
+                    "consumers and widen the review when dependencies, assumptions or evidence changed. "
+                    "Do not reread entire execution logs merely to recreate task history.")
             if request.get("correction_routing") is True:
                 instruction += (
                     " Also return correction_guidance for any remaining work: delivery means missing "
@@ -313,7 +327,8 @@ def build_prompt(request, backend, native_error, *, max_input_bytes=RENDERED_REQ
                 'context_fields gives their JSON pointers. Read the complete original_order and any referenced '
                 'execution_decision before judging the candidate. Read the changed-file list and relevant project details from '
                 'those fields as needed; use scoped extraction rather than printing the entire checkpoint. '
-                'All original requirements and the full base-to-candidate range remain in scope. '
+                + ('Use the recorded correction range and verify the prior findings. ' if delta_review else
+                   'All original requirements and the full base-to-candidate range remain in scope. ') +
                 'packet_sha256 identifies the complete checkpoint context; echo that supplied value.')
         if kind == 'review' and request.get('review_field_reads') is True:
             instruction += (
