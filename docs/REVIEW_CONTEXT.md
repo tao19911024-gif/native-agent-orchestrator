@@ -7,8 +7,9 @@ feedback alongside direct access to the supporting material.
 
 ## Input delivery
 
-For new checkpoints, the review request builder examines four fields:
-`original_order`, `changed_files`, `project_record` and `execution_decision`.
+The review request builder examines `original_order`, `changed_files`,
+`project_record` and `execution_decision`. Checkpoints with a recorded
+`review_range` also support references for `prior_review` and `operator_rulings`.
 When a field's UTF-8 JSON representation exceeds 4,096 bytes, the request
 replaces its inline value with a JSON pointer under `context_fields`.
 `context_reference` supplies the checkpoint path and SHA-256. Short fields
@@ -16,13 +17,13 @@ remain inline; requests with no long fields retain their existing rendering.
 
 The complete values remain under the checkpoint's `context` object. The
 4,096-byte threshold selects presentation; it imposes no task input limit.
-Candidate and base commits, project checks, closure results, prior findings
-and the full context hash remain in the request.
+The request identifies the candidate, base commits, project checks, closure
+results and full context hash. Prior findings are available inline or by reference.
 
 For a new automatic review in a descriptor project, Foundry compares the
 candidate with the locally recorded default integration branch
 (`refs/remotes/origin/HEAD`). When their merge base advances along the goal's
-recorded starting history, the review uses that merge base. The checkpoint
+recorded starting history, full review uses that merge base. The checkpoint
 records the original goal base, integration commit and selected base before
 either review starts. Projects without that ref and goals based on an
 unintegrated predecessor keep the recorded goal base. Standalone review uses
@@ -32,8 +33,39 @@ Read the complete task requirements and any referenced execution decision
 before judging a candidate. Read the relevant project details and changed-file
 list from their indicated fields. Extract those fields from the JSON document
 instead of printing the whole checkpoint and its coding usage observations.
-The checkpoint defines the base-to-candidate review scope. All original
-acceptance criteria apply to that scope.
+## Scope of a correction
+
+The first pair of reviewers assesses the complete candidate. Subsequent
+rounds default to the diff from the last candidate with two completed
+verdicts. Both reviewers receive the same range, prior findings and recorded
+operator instructions. They check that each blocking finding is resolved,
+trace the effect of changed code throughout the tree and apply the original
+requirements to the affected behavior. An unresolved blocker or a defect newly
+exposed in unchanged code can block delivery. Record unrelated observations
+in unchanged code as non-blocking findings with their locations.
+
+Both reviewers still decide an amendment with an empty diff, including one
+that relies on an operator ruling. A missing completed pair or a previous
+candidate outside the new candidate's lineage calls for full review.
+`--review-scope full` selects full review for every round of a goal.
+
+The checkpoint's `context.review_range` and the outcome's `review_range`
+record `scope`, `goal_base_commit`, the actual review `base_commit`,
+`previous_candidate` and `candidate_commit`. The first round has a null
+`previous_candidate`. Recovery of an interrupted review retains the original
+checkpoint and any completed verdict. Project acceptance still covers the
+complete candidate.
+
+### Candidate checks before review
+
+A Python project adapter can implement
+`candidate_closure_command(checkout, source_worktree)` and return an argument
+list for its project check, for example `["npm", "run", "check"]` on a Linux
+runner. Foundry calls the method to obtain the command, creates a detached
+checkout of the candidate, then runs the command there. Select a command
+that can provision or locate the dependencies required by that fresh checkout.
+The closure receipt records the candidate, exit status and output references.
+A failed check returns to the correction workflow before either reviewer starts.
 
 ## Evidence reading policy
 

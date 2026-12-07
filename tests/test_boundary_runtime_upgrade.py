@@ -94,6 +94,31 @@ def test_upgrade_review_pair_binds_request_and_replay(boundary):
     assert parent['runtime_upgrades'][1]['request_id'] != saved['request_id']
 
 
+def test_upgrade_uses_last_reviewed_candidate_and_explicit_scope(boundary, external, monkeypatch):
+    from test_installed_runtime import Analyst, git
+    root, old, args, calls = boundary
+    tree, scope, order, _ = external
+    (tree/'new.txt').write_text('reviewed')
+    git(tree, 'add', '.')
+    git(tree, 'commit', '-qm', 'reviewed change')
+    head = git(tree, 'rev-parse', 'HEAD')
+    reviewed = root.parent/'reviewed'
+    monkeypatch.setattr(goal, 'NativeAnalyst', Analyst)
+    outcome = goal.run_review(order, reviewed, Path(sys.executable), target_worktree=tree,
+                              base_commit=old['base_commit'], candidate_commit=head, project_record=scope.record())
+    # Attach the reviewed child to the controller, retaining an older prior round.
+    manifest = upgrade.read(reviewed/'manifest.json')
+    manifest.update(manager_state=old['manager_state'], amendment={'candidate_commit': old['base_commit']})
+    goal._write(reviewed/'manifest.json', manifest)
+    args[args.index(str(root))] = str(reviewed)
+    assert cli.main([*args, '--review-scope', 'delta']) == 0
+    options = calls[0][1]
+    lineage = options['continuation']['prior_review']
+    assert options['review_scope'] == 'delta'
+    assert lineage['candidate_commit'] == head and lineage['reviews'] == outcome['reviews']
+    assert upgrade.read(lineage['prior_manifest']['path']) == manifest
+
+
 def test_upgrade_retains_scratch_policy_without_reusing_old_paths(boundary):
     root, old, args, calls = boundary
     base = str(root.parent / 'fast-scratch')

@@ -307,6 +307,8 @@ def continue_coding(owner, order, folder, manifest, answer, *, team_profile=None
     prior_review = manifest.get("amendment") or (manifest.get("continuation") or {}).get("prior_review")
     if prior_review:
         continuation["prior_review"] = prior_review
+        if manifest.get('operator_rulings'):
+            continuation['operator_rulings'] = manifest['operator_rulings']
     parent = continuation_parent(folder)
     # Sibling invocations keep long conversations at a constant path depth and
     # remain visible to the existing per-order evidence discovery.

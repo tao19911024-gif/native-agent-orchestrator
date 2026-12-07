@@ -50,6 +50,8 @@ def add_arguments(ap) -> None:
     ap.add_argument("--foundry-review", action="store_true",
                     help="independently review an existing committed range without coding")
     ap.add_argument("--review-base", help="base commit of --foundry-review")
+    ap.add_argument("--review-scope", choices=("delta", "full"),
+                    help="goal correction review range (default: delta after a completed review pair)")
     ap.add_argument("--review-head", help="candidate commit of --foundry-review")
     ap.add_argument("--foundry-analyze", action="store_true",
                     help="inspect the target repository and propose the work")
@@ -130,6 +132,9 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
     coding_session = getattr(a, "coding_session", None)
     auto_model, auto_effort = getattr(a, "auto_amend_model", None), getattr(a, "auto_amend_effort", None)
     recovery = getattr(a, "recover_goal", None)
+    review_scope = getattr(a, "review_scope", None)
+    if review_scope and (not a.foundry_goal or recovery):
+        ap.error("--review-scope selects goal review policy; recovery uses the recorded scope")
     if getattr(a, 'disposable_scratch_explicit', False) and (not a.foundry_goal or recovery or amend_from):
         ap.error('--disposable-scratch applies only to a new --foundry-goal')
     if getattr(a, 'retained_only', False) and not (recovery or a.foundry_analyze):
@@ -542,6 +547,7 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 order, evidence, executable, target_worktree=workspace, **project_options,
                 predispatch_receipt=None if amend_from or project is not None or getattr(a, '_boundary_continuation', None) else (supplied_admission or admission / "admission.json"),
                 amend_from=amend_from, coding_session=coding_session or getattr(a, '_boundary_session', None),
+                **({'review_scope': review_scope} if review_scope else {}),
                 **({'amend_prompt': amend_prompt} if amend_from and amend_prompt is not None else {}),
                 auto_amend_model=auto_model, auto_amend_effort=auto_effort,
                 time_budget_minutes=getattr(a, 'time_budget_minutes', None),

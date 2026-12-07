@@ -112,6 +112,22 @@ def candidate(owner, tree, base=None):
     return head
 
 
+def review_window(owner, tree, goal_base, full_base, candidate, prior, policy):
+    previous = (prior or {}).get('candidate_commit')
+    window = {'scope': 'full', 'goal_base_commit': goal_base, 'base_commit': full_base,
+              'previous_candidate': previous, 'candidate_commit': candidate}
+    if not previous or policy != 'delta':
+        return window
+    pair = prior.get('reviews', [])
+    if len(pair) != 2 or not all(r.get('verdict') in ('PASS', 'BLOCK') for r in pair):
+        window['reason'] = 'previous candidate lacks a completed review pair'
+    elif owner._git(tree, 'merge-base', previous, candidate).decode().strip() == previous:
+        window.update(scope='delta', base_commit=previous)
+    else:
+        window['reason'] = 'previous candidate is outside the candidate lineage'
+    return window
+
+
 def integration_review_base(owner, project, tree, goal_base, candidate):
     """Advance review scope only along history shared with the integration branch."""
     ref = 'refs/remotes/origin/HEAD'

@@ -28,7 +28,7 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                   reviewers=None, recovery_file=None, manager_state=None, retained=None,
                   task_staffing=None, handover=None, project_record=None, manager_answer=None,
                   follow_up_goal=None, migrate_recovered_manager=False, worker_recovery=False, task_deadline_at=None,
-                  review_author_models=None, initializing=False, disposable_scratch=False,
+                  review_author_models=None, review_scope='delta', initializing=False, disposable_scratch=False,
                   disposable_scratch_root=None, time_budget=None, **_legacy):
     """Execute the three-part task, then judge the frozen commit twice."""
     from . import foundry_goal as owner
@@ -55,6 +55,8 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
         reviewers = [{**row, "executable": str(Path(row["executable"]).resolve(strict=True)
                        if row.get("executable") else resolve_executable(row["backend"]))} for row in reviewers]
     tag = _task_identity.normalized_line(order)
+    if review_scope not in ('delta', 'full'):
+        raise ValueError('review_scope must be delta or full')
     if (not continuation and retained is None and bool(amend_from) != bool(coding_session)) or (amend_from and review_range is not None):
         raise ValueError("amend-from and coding-session belong together in goal mode")
     amendment, recovery = None, None
@@ -118,7 +120,7 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
     run_id = retained['run_id'] if retained is not None else uuid.uuid4().hex
     manifest = {"schema_version": 1, "run_id": run_id, "order": _fact(order),
                 "predispatch": _fact(receipt_path) if receipt_path else None, "worktree": str(tree),
-                "base_commit": base, "tag": tag, "runtime_provenance": observe(adapter=adapter),
+                "base_commit": base, "review_scope": review_scope, "tag": tag, "runtime_provenance": observe(adapter=adapter),
                 "dispatch_evidence_root": str(adapter.evidence(tag)),
                 **({"coding_launcher": coding_launcher} if review_range is None else {}),
                 "requested_compute": {
@@ -176,6 +178,7 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
             manager_state = {**manager_state, 'time_budget': time_budget}
         manifest['manager_state'] = manager_state
     execution_options = {
+        'review_scope': review_scope,
         **({'time_budget': time_budget} if time_budget is not None else {}),
         **({'task_deadline_at': task_deadline_at} if task_deadline_at is not None else {}),
         **({'amend_from': str(amend_from)} if amend_from is not None else {}),
@@ -221,6 +224,11 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
     # All recovery entries retain review lineage in the owning manifest;
     # reading it does not replay its historical continuation instruction.
     previous_review = manifest.get('amendment') or (manifest.get('continuation') or {}).get('prior_review')
+    if previous_review:
+        continuation_record = manifest.get('continuation') or {}
+        rulings = [*manifest.get('operator_rulings', continuation_record.get('operator_rulings', [])),
+                   previous_review.get('operator_additions'), continuation_record.get('answer'), manager_answer]
+        manifest['operator_rulings'] = list(dict.fromkeys(text for text in rulings if text))
     if retained is None and manager_state is None and ((native_team and native_team.get('expert_consultation')) or
             (execution_decision or {}).get('tier_escalation', {}).get('action') == 'expert_consultation_required'):
         from ._compute_selection import member_roles
@@ -377,6 +385,7 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
     phase = "coding"
     project_review = None
     review_base = base
+    window = None
     integration_base = None
     def select_review_base(head):
         nonlocal review_base, integration_base
@@ -385,11 +394,13 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
         review_base = integration_base['base_commit'] if integration_base else base
 
     def observe_project_review(head):
-        nonlocal project_review
+        nonlocal project_review, window
+        from ._foundry_goal_delivery import review_window
+        window = review_window(owner, tree, base, review_base, head, previous_review, manifest.get('review_scope'))
         if project is not None:
             project_review = project.review_context(evidence_dir,
                 task={"tag": tag, "order": manifest["order"], "run_id": run_id},
-                subject={"base_commit": review_base, "candidate_commit": head,
+                subject={"base_commit": window['base_commit'], "candidate_commit": head,
                          "working_changes": _git(tree, "status", "--porcelain=v1").decode("utf-8", errors="replace")},
                 env=dispatch._utf8_env())
             if project_review["status"] != "ready":
@@ -889,9 +900,9 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
         if phase == 'artifacts':
             outcome = artifacts(owner, execution_decision['manager'], tree, rc, coding_session, coding_evidence)
             return outcome
-        if project is not None and project_review is None:
+        if window is None:
             phase = "candidate"
-            if retained is not None:
+            if retained is not None and project is not None:
                 # Retrying candidate closure creates its first review checkpoint.
                 select_review_base(candidate)
                 if integration_base:
@@ -899,15 +910,20 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
             observe_project_review(candidate)
         phase = "context"
 
+        previous = window['previous_candidate']
+        review_base = window['base_commit']
         if integration_base:
             print(f"Foundry review base: {review_base} (goal started at {base}; "
                   f"integration {integration_base['integration_commit']})", file=sys.stderr)
         changed_files = [item for item in _git(tree, "diff", "--name-only", "-z", review_base, candidate)
                          .decode("utf-8").split("\0") if item]
         context = {"original_order": project.prompt(order.read_text(encoding="utf-8-sig")) if project else order.read_text(encoding="utf-8-sig"),
-                   "base_commit": review_base, "candidate_commit": candidate, **({"project_record": project_record} if project else adapter.review_facts(tree, base, candidate)),
+                   "base_commit": review_base, "candidate_commit": candidate, **({"project_record": project_record} if project else adapter.review_facts(tree, review_base, candidate)),
                    "changed_files": changed_files, "coding_evidence": coding_evidence, "review_evidence_policy": 1}
         context['goal_completion'] = 1
+        context['review_range'] = window
+        if manifest.get('operator_rulings'):
+            context['operator_rulings'] = manifest['operator_rulings']
         if integration_base:
             context['integration_base'] = integration_base
         if review_author_models:
@@ -935,8 +951,7 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
             # reference, without the candidate needed to calculate a delta.
             complete = {"prior_outcome", "prior_manifest", "candidate_commit", "base_commit", "reviews"} <= previous_review.keys()
             context["prior_review"] = _review_focus(previous_review) if complete else previous_review
-            if previous_review.get("candidate_commit"):
-                previous = previous_review["candidate_commit"]
+            if previous and window['scope'] == 'full':
                 context["review_delta"] = {"base_commit": previous, "candidate_commit": candidate,
                     "changed_files": [p for p in _git(tree, "diff", "--name-only", "-z", previous, candidate)
                                       .decode("utf-8").split("\0") if p],

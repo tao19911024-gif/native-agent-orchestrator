@@ -44,6 +44,8 @@ def route(a, argv, *, project_adapter=None):
     if getattr(a, 'review_model', None) is not None:
         # An omitted new option must not change a retained request's identity.
         a._upgrade_options['review_model'] = a.review_model
+    if getattr(a, 'review_scope', None) is not None:
+        a._upgrade_options['review_scope'] = a.review_scope
     root, value, key = request(a)
     saved = next((row for row in read(root/'manifest.json').get('runtime_upgrades', [])
                   if row['request_id'] == key), None)
@@ -192,6 +194,17 @@ def prepare_invocation(owner, a, ap, root, target, prior, prepared, *, project, 
         'checkpoint': prepared.get('coding_checkpoint') or prior['input'],
         'runtime_upgrade': {'request_id': key, 'goal': str(root), 'python': sys.executable}}
     child._prepare_goal = True
+    child.review_scope = value.get('overrides', {}).get('review_scope') or prepared.get('review_scope', 'full')
+    prior_review = prepared.get('amendment') or (prepared.get('continuation') or {}).get('prior_review')
+    outcome = prepared['manager_packet'].get('previous_outcome') or {}
+    if outcome.get('candidate_commit') and prepared.get('review_checkpoint') and 'reviews' in outcome:
+        folder = Path(prepared['review_checkpoint']['path']).parent
+        manifest_ref = prior['previous_manifest'] if folder == root else owner._fact(folder/'manifest.json')
+        prior_review = owner._review_lineage(folder/'outcome.json', manifest_ref, prepared, outcome,
+                                            outcome.get('coding_session'))
+    if prior_review:
+        child._boundary_continuation['prior_review'] = prior_review
+        child._boundary_continuation['operator_rulings'] = prepared.get('operator_rulings', [])
     if handle_mode(child, ap, project=project, project_adapter=project_adapter) != 0:
         raise ValueError('target round configuration could not be prepared')
     from ._foundry_manager import configuration_for

@@ -243,8 +243,9 @@ def _blocking(findings):
 
 
 def _referenced_fields(context):
+    correction_fields = ('prior_review', 'operator_rulings') if 'review_range' in context else ()
     return {field: '/context/' + field for field in
-            ('original_order', 'changed_files', 'project_record', 'execution_decision')
+            ('original_order', 'changed_files', 'project_record', 'execution_decision', *correction_fields)
             if field in context and len(json.dumps(context[field], ensure_ascii=False).encode('utf-8')) > 4096}
 
 
@@ -329,6 +330,8 @@ def _provider_failed_review(outcome, manifest):
 
 
 def _review_goal_base(context):
+    if 'review_range' in context:
+        return context['review_range']['goal_base_commit']
     return context.get('integration_base', {}).get('goal_base_commit', context['base_commit'])
 
 
@@ -373,6 +376,12 @@ def _amendment(order, tree, outcome_path, session, *, operator_additions=None):
         raise GoalBlocked("amendment has no recorded findings; add --prompt-file for operator-directed work on this candidate")
     if not isinstance(session, str) or not session.strip():
         raise ValueError("amendment requires the existing coding session")
+    return _review_lineage(path, _fact(manifest_path), manifest, prior, session,
+                           operator_additions=operator_additions, interrupted=interrupted)
+
+
+def _review_lineage(path, manifest_ref, manifest, prior, session, *, operator_additions=None, interrupted=None):
+    """Carry the reviewed candidate and its evidence across a round boundary."""
     coding, rounds = prior.get("coding"), manifest.get("rounds")
     participants = prior.get('implementation_evidence') or {}
     ref = manifest.get('review_checkpoint')
@@ -380,14 +389,16 @@ def _amendment(order, tree, outcome_path, session, *, operator_additions=None):
         checkpoint = interrupted or json.loads(goal_usage._reference(ref))
         participants = goal_usage.review_participation(checkpoint.get('coding_usage') or {}, participants,
                                                       frozen_only=True)
-    return {"prior_outcome": _fact(path), "prior_manifest": _fact(manifest_path),
-            "candidate_commit": head, "base_commit": base, "coding_session": session,
+    return {"prior_outcome": _fact(path), "prior_manifest": manifest_ref,
+            "candidate_commit": prior["candidate_commit"], "base_commit": manifest["base_commit"],
+            "coding_session": session,
             "review_exclusion_models": participants.get('review_exclusion_models', participants.get('implementation_models', [])),
             **({'integration_base': prior['integration_base']} if 'integration_base' in prior else {}),
-            "reviews": reviews, "host_findings": prior.get("host_findings", []), "prior_status": status,
+            "reviews": prior.get("reviews", []), "host_findings": prior.get("host_findings", []),
+            "prior_status": prior["status"],
             **({'operator_additions': operator_additions} if operator_additions is not None else {}),
             "retained_work": {
-                "source_candidate": head,
+                "source_candidate": prior["candidate_commit"],
                 "recorded_coding_session": interrupted['coding_session'] if interrupted else prior.get("coding_session"),
                 "coding_evidence": coding.get("evidence", []) if isinstance(coding, dict) else [],
                 "usage": prior.get("task_usage"),
@@ -509,7 +520,7 @@ def amendment_manifest(outcome_path, coding_session=None):
             # mtime is only a tiebreak after session, candidate, order and tree match.
             _, record, source = max(matches, key=lambda row: row[0])
             for key in ('manager_state', 'native_team', 'task_staffing', 'compute_assignment',
-                        'execution_decision', 'coding_launcher', 'task_deadline_at', 'predispatch'):
+                        'execution_decision', 'coding_launcher', 'task_deadline_at', 'predispatch', 'review_scope'):
                 if key in source:
                     manifest[key] = source[key]
             if (source.get('launch_context') or {}).get('worker_environment'):
@@ -581,6 +592,7 @@ def prepare_goal(order: Path, evidence_dir: Path, executable: Path, *,
     plan, prior = None, {}
     if kwargs.get("amend_from"):
         prior = amendment_manifest(kwargs["amend_from"], kwargs.get('coding_session'))
+        kwargs.setdefault('review_scope', prior.get('review_scope', 'delta'))
         if kwargs.get('launch_context') is None and (prior.get('launch_context') or {}).get('worker_environment'):
             # Retain the declared worker storage policy; the new goal owner
             # binds its own directory instead of reusing the predecessor's path.
@@ -1087,7 +1099,7 @@ def _finish_review_owned(checkpoint, folder, *, resume=False, transfer_role=None
                 project = from_record(context["project_record"])
                 outcome["project_acceptance"] = project.accept_result(folder,
                     task={"order": checkpoint["order"], "run_id": checkpoint["run_id"]},
-                    subject={"base_commit": context["base_commit"], "candidate_commit": context["candidate_commit"],
+                    subject={"base_commit": context.get('integration_base', {}).get('base_commit', _review_goal_base(context)), "candidate_commit": context["candidate_commit"],
                              "review_verdicts": reviews}, env=dispatch._utf8_env())
             except (OSError, ValueError) as exc:
                 outcome["project_acceptance"] = {"status": "not_evaluated", "source": "project_check", "error": str(exc)}
@@ -1109,6 +1121,8 @@ def _finish_review_owned(checkpoint, folder, *, resume=False, transfer_role=None
                 outcome['review_tier_decisions'] = manifest['review_tier_decisions']
         raise
     finally:
+        if outcome is not None and 'review_range' in context:
+            outcome['review_range'] = context['review_range']
         if outcome is not None and 'integration_base' in context:
             outcome['integration_base'] = context['integration_base']
         # A failed recovery must not replace a prior measured snapshot with an
@@ -1402,7 +1416,10 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
                 or _review_goal_base(context) != manifest["base_commit"]):
             raise GoalBlocked("review checkpoint does not describe this run")
         tree = Path(checkpoint["worktree"])
-        _review_range(tree, context["base_commit"], context["candidate_commit"], retained_only=retained_only)
+        # A correction can legitimately leave the tree unchanged. Reconcile
+        # the frozen candidate against the goal, including in that case.
+        _review_range(tree, _review_goal_base(context) if context.get('review_range', {}).get('scope') == 'delta'
+                      else context["base_commit"], context["candidate_commit"], retained_only=retained_only)
         for fact in checkpoint["coding"]["evidence"]:
             if fact != _fact(fact["path"]):
                 raise GoalBlocked("retained coding evidence changed")

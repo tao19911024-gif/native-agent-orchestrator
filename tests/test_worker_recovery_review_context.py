@@ -14,6 +14,8 @@ def exercise_review_recovery(case, tmp_path, monkeypatch, prior_review, containe
     calls, real_spawn = native_manager(case, monkeypatch, review=True)
     manifest = json.loads((active / 'manifest.json').read_bytes())
     if prior_review is not None:
+        if len(prior_review.get('reviews', [])) == 2:
+            manifest['review_scope'] = 'delta'
         if container == 'amendment':
             manifest['amendment'] = prior_review
         else:
@@ -53,13 +55,19 @@ def exercise_review_recovery(case, tmp_path, monkeypatch, prior_review, containe
     else:
         full = {'prior_outcome', 'prior_manifest', 'candidate_commit', 'base_commit', 'reviews'} <= prior_review.keys()
         assert context.get('prior_review') == (goal._review_focus(prior_review) if full else prior_review)
-        if prior_review.get('candidate_commit'):
+        if context['review_range']['scope'] == 'delta':
+            assert context['review_range']['previous_candidate'] == prior_review['candidate_commit']
+            assert context['changed_files'] == ['candidate.txt']
+            assert context['operator_rulings'] == ['Previous correction', ruling.read_text()]
+        elif prior_review.get('candidate_commit'):
             assert context['review_delta']['base_commit'] == prior_review['candidate_commit']
             assert context['review_delta']['candidate_commit'] == git(tree, 'rev-parse', 'HEAD')
             assert context['review_delta']['changed_files'] == ['candidate.txt']
         else:
             assert 'review_delta' not in context
-    assert context['base_commit'] == manifest['base_commit']  # Full acceptance scope is unchanged.
+    assert context['review_range']['goal_base_commit'] == manifest['base_commit']
+    assert context['base_commit'] == (prior_review['candidate_commit'] if
+        context['review_range']['scope'] == 'delta' else manifest['base_commit'])
     retained = json.loads((active / 'manifest.json').read_bytes())
     assert retained.get(container) == manifest.get(container)
     assert all(p.read_bytes() == raw for p, raw in before.items())
@@ -68,17 +76,23 @@ def exercise_review_recovery(case, tmp_path, monkeypatch, prior_review, containe
     return context
 
 
-@pytest.mark.parametrize('kind', ['continuation', 'partial', 'amendment', 'none'])
+@pytest.mark.parametrize('kind', ['continuation', 'partial', 'amendment', 'none', 'reviewed'])
 def test_worker_recovery_preserves_review_context(interrupted, tmp_path, monkeypatch, kind):
     tree = interrupted[0]
     base = git(tree, 'rev-parse', 'HEAD')
     outcome = tmp_path / 'prior-outcome.json'
     goal._write(outcome, {'status': 'review_blocked', 'candidate_commit': base, 'reviews': []})
     prior = {'prior_outcome': goal._fact(outcome), 'findings': [{'summary': 'Retain object identity'}]}
-    if kind in ('continuation', 'amendment'):
+    if kind in ('continuation', 'amendment', 'reviewed'):
         old_manifest = tmp_path / 'prior-manifest.json'
         goal._write(old_manifest, {'base_commit': base})
         prior = {**prior, 'prior_manifest': goal._fact(old_manifest), 'base_commit': base,
                  'candidate_commit': base, 'reviews': [{'findings': prior['findings']}]}
-    exercise_review_recovery(interrupted, tmp_path, monkeypatch,
+        if kind == 'reviewed':
+            prior['reviews'] = [{'verdict': 'BLOCK', 'findings': prior['findings']},
+                                {'verdict': 'PASS', 'findings': []}]
+            goal._write(outcome, {'status': 'review_blocked', 'candidate_commit': base, 'reviews': prior['reviews']})
+            prior['prior_outcome'] = goal._fact(outcome)
+    context = exercise_review_recovery(interrupted, tmp_path, monkeypatch,
         None if kind == 'none' else prior, 'amendment' if kind == 'amendment' else 'continuation')
+    assert context['review_range']['scope'] == ('delta' if kind == 'reviewed' else 'full')

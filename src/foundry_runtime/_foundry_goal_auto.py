@@ -169,7 +169,8 @@ def run_owned(owner, order, evidence_dir, executable, correction, options):
     manifest = {"schema_version": 1, "mode": "auto-amend", "order": owner._fact(order),
                 "run_id": uuid.uuid4().hex,
                 "runtime_provenance": observe(project_context=context),
-                "correction_compute": correction, "rounds": rounds, "state": "running"}
+                "correction_compute": correction, "rounds": rounds, "state": "running",
+                "review_scope": options.get('review_scope', 'delta')}
     if options.get('time_budget') is not None:
         manifest['time_budget'] = options['time_budget']
     upgrade_goal = ((options.get('continuation') or {}).get('runtime_upgrade') or {}).get('goal')
