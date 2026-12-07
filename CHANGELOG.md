@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0a134 — 2026-12-06
+
+- The first review covers the complete candidate. Correction rounds review changes since the previous independently reviewed candidate, outstanding findings and operator rulings. Use `--review-scope full` to retain full review throughout a goal.
+- Review checkpoints and outcomes record the goal base, review base, previous candidate and current candidate. Recovery reuses completed verdicts, and a runtime upgrade carries forward the latest reviewed candidate.
+
 ## 0.1.0a133 — 2026-12-02
 
 - Project descriptors support standalone investigations with a per-run directory for scripts and outputs. A completed investigation can be read from its verified receipt after an interrupted report write.
