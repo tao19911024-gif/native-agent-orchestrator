@@ -59,8 +59,9 @@ jobs:
       - name: Run offline installed-package tests
         run: |
           $RuntimePython = Join-Path $env:RUNNER_TEMP 'nao-runtime/Scripts/python.exe'
+          $PytestTemp = Join-Path $env:RUNNER_TEMP 'pt'
           & $RuntimePython -m pytest tests -m "not native_client" `
-            --junitxml ci-results/pytest.xml -x -q
+            --basetemp $PytestTemp --junitxml ci-results/pytest.xml -x -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Initialize example projects
