@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .._execution_stop import cancel_goal
 from .contracts import (
     CodingCheckpoint,
     FileFact,
@@ -67,6 +68,7 @@ __all__ = [
     "SCRATCH_RECLAIMABLE_STATUSES",
     "UNMANAGED_EXPERT_PHASES",
     "VALID_MANAGER_PHASES",
+    "cancel_goal",
     "phase_for_manager_action",
     "prepare_goal",
     "recover_goal",

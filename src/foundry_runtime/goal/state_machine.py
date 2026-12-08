@@ -118,6 +118,7 @@ ALLOWED_MANAGER_TRANSITIONS: dict[str | None, frozenset[str]] = {
     ManagerPhase.DELEGATION_READY.value: frozenset(
         {
             ManagerPhase.ASSIGNMENT_PENDING.value,
+            ManagerPhase.EXPERT_PENDING.value,
             ManagerPhase.DELEGATION_READY.value,
             ManagerPhase.DISPATCH_PENDING.value,
             ManagerPhase.FEEDBACK_PENDING.value,

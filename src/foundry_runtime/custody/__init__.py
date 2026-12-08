@@ -7,7 +7,6 @@ journals. It must never import from higher orchestration (`goal`, `cli`) layers.
 from __future__ import annotations
 
 from .._execution_intent import ExecutionIntent, IntentBusy, IntentConflict, reconciliation_identity
-from .._execution_stop import cancel_goal
 from .._executor_lifecycle import (
     CleanupReceipt,
     ExecutorLease,
@@ -28,7 +27,6 @@ __all__ = [
     "RecoveryAuthorization",
     "SpawnFailure",
     "atomic_write_json",
-    "cancel_goal",
     "canonical_json_bytes",
     "process_identity_exited",
     "reconciliation_identity",

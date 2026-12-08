@@ -17,7 +17,7 @@ from . import _foundry_dispatch as dispatch
 from . import _foundry_goal_continuation as goal_continuation
 from . import _foundry_goal_usage as goal_usage
 from . import _task_identity
-from ._foundry_goal_delivery import STOP_OUTCOMES, artifacts, incomplete, stop_cause
+from ._foundry_goal_delivery import STOP_OUTCOMES, stop_cause
 from ._foundry_goal_transitions import reserved_review_models
 from ._project_execution import AdmissionRefused, from_record
 from ._runtime_provenance import observe
@@ -30,7 +30,6 @@ from .goal.state_machine import (
     phase_for_manager_action,
     transition_manager_phase,
 )
-from .transports import resolve_executable
 
 
 def apply_live_readiness(manifest, checkpoint):
@@ -66,6 +65,9 @@ def _execute_with_config(cfg: GoalRunConfig):
     _write = owner._write
     _write_manifest = owner._write_manifest
     amendment_prompt = owner.amendment_prompt
+    artifacts = owner.artifacts
+    incomplete = owner.incomplete
+    resolve_executable = owner.resolve_executable
 
     target_worktree = cfg.target_worktree
     backend = cfg.backend
@@ -537,10 +539,10 @@ def _execute_with_config(cfg: GoalRunConfig):
                 if question:
                     if manager_answer is not None:
                         execution_decision = {**(execution_decision or {}), 'operator_answer': manager_answer}
-                    transition_manager_phase(manifest, ManagerPhase.EXPERT_PENDING)
-                    _write_manifest(evidence_dir, manifest)
                     answer = (execution_decision or {}).get('expert_consultation')
                     if not answer or answer.get('question') != question:
+                        transition_manager_phase(manifest, ManagerPhase.EXPERT_PENDING)
+                        _write_manifest(evidence_dir, manifest)
                         answer = experts.consult(_foundry_manager._turn, manifest['expert_state'], tree,
                                                  question, manifest['expert_packet']['prior_review'])
                     execution_decision = {**(execution_decision or {}), 'expert_consultation': answer}
