@@ -203,11 +203,12 @@ def prepare(args, *, project_adapter=None):
                 python=sys.executable, prompt_file=args.prompt_file or '<prompt-file>',
                 extra_args=['--upgrade-runtime', 'current'])
             report['explicit_runtime_upgrade']['verification'] = 'syntax_only; existing upgrade owner verifies the settled boundary'
+        from .goal.state_machine import COORDINATOR_TURN_PHASES, ManagerPhase
         checks = {row['check']: row['status'] for row in report.get('checks', [])}
         if (report['status'] == 'attention_required'
                 and all(checks.get(name) == 'passed' for name in ('goal_contract', 'checkpoint', 'archived_history'))
-                and (current.get('manager_phase') in {'assignment_pending', 'feedback_pending', 'delegation_ready'}
-                     and not (active / 'outcome.json').exists() or current.get('manager_phase') == 'awaiting_input')):
+                and (current.get('manager_phase') in COORDINATOR_TURN_PHASES
+                     and not (active / 'outcome.json').exists() or current.get('manager_phase') == ManagerPhase.AWAITING_INPUT)):
             from ._foundry_order_revision import pending
             needs_answer = (current.get('manager_phase') == 'awaiting_input'
                             and not args.order_revision and not pending(current) and not args.prompt_file)

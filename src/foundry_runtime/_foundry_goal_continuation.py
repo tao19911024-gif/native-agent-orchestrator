@@ -146,11 +146,13 @@ def restore_completed_feedback(owner, folder, manifest, *, checkpoint_path=None,
                                          owner.goal_usage.capture(log, manifest['tag'])]}}
     from ._goal_intervention import carry_events
     from ._dispatch_package import execution_binding
-    manifest.update(manager_phase='feedback_pending', manager_packet=carry_events(manifest, {
+    from .goal.state_machine import ManagerPhase, transition_manager_phase
+    transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
+    manifest['manager_packet'] = carry_events(manifest, {
             'stage': 'worker_returned', 'run_id': manifest['run_id'], 'coding_session': session,
             'execution': execution_binding(json.loads(path.read_bytes()), record),
             'worker_evidence': facts, 'returncode': rc,
-            'observed_head': owner._git(manifest['worktree'], 'rev-parse', 'HEAD').decode().strip()}))
+            'observed_head': owner._git(manifest['worktree'], 'rev-parse', 'HEAD').decode().strip()})
     from ._foundry_goal_execution import apply_live_readiness
     apply_live_readiness(manifest, checkpoint)
     owner._publish_coding_checkpoint(folder, manifest, checkpoint, checkpoint_path=checkpoint_path, publish=publish)

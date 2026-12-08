@@ -32,43 +32,37 @@ from . import _foundry_goal_continuation as goal_continuation
 from . import _task_identity
 from . import _foundry_order_revision as order_revision
 from ._foundry_goal_delivery import STOP_OUTCOMES, artifacts, candidate, incomplete, retained_stop_cause, stop_cause
-from ._goal_contracts import CodingCheckpoint, FileFact, GoalManifest, GoalOutcome
+from .custody.atomic_io import atomic_write_json, canonical_json_bytes, sha256_hex
+from .goal.contracts import CodingCheckpoint, FileFact, GoalManifest, GoalOutcome
+from .goal.primitives import GoalBlocked, InvalidFieldRead, InvalidReview, InvalidReviewAcknowledgement
+from .goal.state_machine import (
+    COORDINATOR_TURN_PHASES,
+    RESUMABLE_MANAGER_PHASES,
+    SCRATCH_RECLAIMABLE_STATUSES,
+    UNMANAGED_EXPERT_PHASES,
+)
 
 
-class GoalBlocked(ValueError):
-    def __init__(self, message, status="execution_unknown", *, workspace=None):
-        super().__init__(message)
-        self.status = status
-        self.workspace = workspace
+def _goal_owner():
+    """Return this controller module so delegated helpers observe test-monkeypatched hooks."""
+    from . import foundry_goal as self_module
+    return self_module
 
 
-class InvalidReview(GoalBlocked):
-    """The response needs replacement; the candidate itself remains usable."""
+_sha = sha256_hex
+_json_bytes = canonical_json_bytes
+_write = atomic_write_json
 
 
-class InvalidReviewAcknowledgement(InvalidReview):
-    """The selected reviewer must acknowledge the frozen packet and required fields."""
-
-
-class InvalidFieldRead(InvalidReviewAcknowledgement):
-    """A required checkpoint value lacks a matching read acknowledgement."""
-
-
-def _sha(raw):
-    return hashlib.sha256(raw).hexdigest()
-
-
-def _json_bytes(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True,
-                      separators=(",", ":"), allow_nan=False).encode("utf-8")
-
-
-def _write(path, value):
-    path = Path(path)
-    temporary = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex)
-    with temporary.open("xb") as stream:
-        stream.write(_json_bytes(value)); stream.flush(); os.fsync(stream.fileno())
-    os.replace(temporary, path)
+def _write_manifest(folder, manifest):
+    """Validate `GoalManifest` contract before delegating to `_write` (honoring test hooks)."""
+    validated = (
+        manifest.to_dict()
+        if isinstance(manifest, GoalManifest)
+        else GoalManifest.from_dict(manifest).to_dict()
+    )
+    _write(Path(folder) / "manifest.json", validated)
+    return validated
 
 
 def _fact(path):
@@ -100,7 +94,7 @@ def _publish_coding_checkpoint(folder, manifest, checkpoint, *, checkpoint_path=
     manifest['coding_checkpoint'] = _fact(path)
     manifest.pop('pending_dispatch', None)
     if publish:
-        _write(folder / 'manifest.json', GoalManifest.from_dict(manifest).to_dict())
+        _write_manifest(folder, manifest)
 
 
 def _publish_outcome(folder, outcome):
@@ -121,7 +115,7 @@ def _publish_outcome(folder, outcome):
                                    'bytes_reclaimed': 0, 'files_removed': 0}
     if prior.get('status') == 'reclaiming':
         prior = {**prior, 'accounting': 'partial_after_interruption'}
-    if outcome_dict.get('status') in {'candidate_verified', 'artifacts_delivered'}:
+    if outcome_dict.get('status') in SCRATCH_RECLAIMABLE_STATUSES:
         # An interrupted cleanup resumes through the existing review/manager
         # checkpoint. Never leave a success outcome pointing at mutable usage.
         usage['scratch'] = {**prior, 'status': 'reclaiming'}
@@ -252,7 +246,7 @@ def _git(tree, *args):
 
 
 def _candidate(tree, base=None):
-    return candidate(sys.modules[__name__], tree, base)
+    return candidate(_goal_owner(), tree, base)
 
 
 def _blocking(findings):
@@ -361,7 +355,7 @@ def _amendment(order, tree, outcome_path, session, *, operator_additions=None):
     status = prior.get("status")
     if status not in {"review_blocked", "candidate_verified"}:
         raise GoalBlocked("amendment requires a completed review_blocked or candidate_verified outcome")
-    if (not order_revision.matches(sys.modules[__name__], order, manifest)
+    if (not order_revision.matches(_goal_owner(), order, manifest)
             or Path(manifest["worktree"]).resolve() != tree):
         raise GoalBlocked("amendment order or worktree differs from prior review")
     base, head = _review_range(tree, manifest["base_commit"], prior["candidate_commit"])
@@ -558,7 +552,7 @@ def amendment_manifest(outcome_path, coding_session=None):
            ("status", "candidate_commit", "coding_session", "reviews")):
         raise ValueError("automatic goal differs from its recorded final review")
     child = json.loads(Path(ref["path"]).with_name("manifest.json").read_bytes())
-    if (order_revision.records(sys.modules[__name__], child)[0] != order_revision.records(sys.modules[__name__], manifest)[0]
+    if (order_revision.records(_goal_owner(), child)[0] != order_revision.records(_goal_owner(), manifest)[0]
             or any(child.get(key) != manifest.get(key) for key in ("worktree", "base_commit"))):
         raise ValueError("final round settings belong to a different goal")
     return child
@@ -687,7 +681,7 @@ def prepare_goal(order: Path, evidence_dir: Path, executable: Path, *,
             target = compute_kwargs(kwargs.get('coding_model'), kwargs.get('coding_effort'), backend=target_provider)
             kwargs.update(coding_session=checkpoint['coding_session'], coding_launcher=recorded_launcher,
                           native_team=prior.get('native_team'), execution_decision=prior.get('execution_decision'))
-            kwargs = goal_continuation.handoff_options(sys.modules[__name__], Path(ref['path']).parent, prior,
+            kwargs = goal_continuation.handoff_options(_goal_owner(), Path(ref['path']).parent, prior,
                 checkpoint, {'checkpoint': ref}, kwargs, target_provider, target_compute=target)
     elif kwargs.get("predispatch_receipt"):
         from . import _foundry_dispatch as dispatch
@@ -856,7 +850,7 @@ def run_prepared(order, evidence_dir, prepared):
         options = {**options, 'time_budget': {'started_at': time(), 'minutes': minutes}}
     if prepared['correction'] is None:
         return _run(order, evidence_dir, executable, **options)
-    return goal_auto.run(sys.modules[__name__], order, evidence_dir, executable,
+    return goal_auto.run(_goal_owner(), order, evidence_dir, executable,
                          prepared['correction'], options)
 
 
@@ -1172,7 +1166,7 @@ def _finish_review_owned(checkpoint, folder, *, resume=False, transfer_role=None
 
 def _manager_checkpoint(folder, manifest, *, allow_failed=False):
     """Resume a completed worker's feedback; never repeat an uncertain dispatch."""
-    if manifest.get('manager_phase') not in {'assignment_pending', 'feedback_pending', 'review_pending', 'delegation_ready', 'artifacts_pending', 'expert_pending', 'awaiting_input'}:
+    if manifest.get('manager_phase') not in RESUMABLE_MANAGER_PHASES:
         raise GoalBlocked('manager has no completed worker feedback to resume; inspect the original dispatch')
     if (folder / 'outcome.json').exists() and manifest.get('manager_phase') != 'awaiting_input':
         raise GoalBlocked("manager decision is already delivered")
@@ -1211,7 +1205,7 @@ def _recover_manager_feedback(order, folder, manifest, *, answer=None):
     checkpoint = _manager_checkpoint(folder, manifest, allow_failed=bool(answer))
     if manifest.get('worker_recovery_migration'):
         from ._foundry_goal_transitions import manager as transfer_manager
-        manifest = transfer_manager(sys.modules[__name__], folder, manifest, provider=None, migrate=True, answer=answer,
+        manifest = transfer_manager(_goal_owner(), folder, manifest, provider=None, migrate=True, answer=answer,
                                     worker_feedback=manifest['manager_packet'])
     options = dict(checkpoint['options'])
     if manifest.get('project_record') is not None:
@@ -1246,7 +1240,7 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
         raise ValueError('manager staffing on recovery requires a coding answer')
     folder = Path(evidence_dir).resolve(strict=True)
     manifest = json.loads((folder / "manifest.json").read_bytes())
-    if not order_revision_file and not order_revision.matches(sys.modules[__name__], order, manifest):
+    if not order_revision_file and not order_revision.matches(_goal_owner(), order, manifest):
         raise GoalBlocked("recovery order differs from recorded task; an authorized contract revision requires --order-revision")
     if (manifest.get('mode') != 'auto-amend' and answer is None and not retained_only
             and not recovery_file and not order_revision_file):
@@ -1261,7 +1255,7 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
     if manifest.get("mode") == "auto-amend":
         with _run_lock(folder):
             manifest = json.loads((folder / "manifest.json").read_bytes())
-            if not order_revision_file and not order_revision.matches(sys.modules[__name__], order, manifest):
+            if not order_revision_file and not order_revision.matches(_goal_owner(), order, manifest):
                 raise GoalBlocked("recovery order differs from recorded task")
             active = Path(manifest["active_round"]).resolve()
             if active.parent != folder:
@@ -1293,7 +1287,7 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
                     if saved_outcome.get('candidate_closure') == result.get('candidate_closure'):
                         return saved_outcome
                 rounds = list(manifest.get("rounds", []))
-                record = goal_auto.round_record(sys.modules[__name__], active)
+                record = goal_auto.round_record(_goal_owner(), active)
                 if rounds and Path(rounds[-1]["outcome"]["path"]).resolve() == active / "outcome.json":
                     rounds[-1] = record
                 elif (active.name == "round-" + str(len(rounds)) or
@@ -1310,9 +1304,9 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
                               + str(active / "outcome.json")}
                 if manifest.get('runtime_upgrades'):
                     from ._foundry_goal_upgrade import publish
-                    publish(sys.modules[__name__], folder, manifest, active, result)
+                    publish(_goal_owner(), folder, manifest, active, result)
                 else:
-                    result = goal_auto.finish(sys.modules[__name__], folder, manifest, result)
+                    result = goal_auto.finish(_goal_owner(), folder, manifest, result)
                 _write(folder / "manifest.json", manifest)
                 return result
             except BaseException as exc:
@@ -1323,8 +1317,8 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
     with _run_lock(folder):
         manifest = json.loads((folder / "manifest.json").read_bytes())
         if order_revision_file:
-            manifest = order_revision.admit(sys.modules[__name__], folder, manifest, order, order_revision_file)
-        if not order_revision.matches(sys.modules[__name__], order, manifest):
+            manifest = order_revision.admit(_goal_owner(), folder, manifest, order, order_revision_file)
+        if not order_revision.matches(_goal_owner(), order, manifest):
             raise GoalBlocked("recovery order differs from recorded task")
         if project_preflight_input is not None:
             from ._project_execution import from_record
@@ -1365,13 +1359,13 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
             if target_provider is not None or team_profile is not None or handoff_role is not None:
                 raise ValueError('explicit worker recovery retains its roles/team; use --migrate-runtime for manager transfer')
             from ._foundry_goal_continuation import recover_worker
-            return recover_worker(sys.modules[__name__], order, folder, manifest, answer,
+            return recover_worker(_goal_owner(), order, folder, manifest, answer,
                                   recovery_file, migrate_runtime=migrate_runtime)
         selected_role = handoff_role or ('review' if manifest.get('review_checkpoint') else
                                         'manager' if migrate_runtime and manifest.get('manager_state') else 'coding')
         if (manifest.get('manager_state') is not None and manifest.get('manager_phase') == 'dispatch_pending'
                 and not retained_only):
-            manifest = goal_continuation.restore_completed_feedback(sys.modules[__name__], folder, manifest)
+            manifest = goal_continuation.restore_completed_feedback(_goal_owner(), folder, manifest)
         if selected_role.startswith('review') and not manifest.get('review_checkpoint'):
             raise GoalBlocked('review transfer requires a retained review checkpoint')
         if migrate_runtime and selected_role == 'coding' and answer is None:
@@ -1381,13 +1375,13 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
             if (migrate_runtime and target_provider is None and manifest.get('manager_phase') == 'awaiting_input'
                     and (folder / 'outcome.json').exists()):
                 from ._foundry_goal_transitions import manager_history
-                manager_history(sys.modules[__name__], manifest['manager_state'], manifest['worktree'])
+                manager_history(_goal_owner(), manifest['manager_state'], manifest['worktree'])
                 if answer is None and order_revision.pending(manifest):
-                    _, revisions = order_revision.records(sys.modules[__name__], manifest)
+                    _, revisions = order_revision.records(_goal_owner(), manifest)
                     answer = revisions[-1][1]['authorization_text']
-                return goal_continuation.continue_coding(sys.modules[__name__], order, folder, manifest, answer,
+                return goal_continuation.continue_coding(_goal_owner(), order, folder, manifest, answer,
                     team_profile=team_profile, manager_migration=True)
-            manifest = transfer_manager(sys.modules[__name__], folder, manifest,
+            manifest = transfer_manager(_goal_owner(), folder, manifest,
                 provider=target_provider, migrate=migrate_runtime, answer=answer,
                 worker_feedback=manifest.get('manager_packet') if manifest.get('manager_phase') == 'feedback_pending' else None)
             return _recover_manager_feedback(order, folder, manifest, answer=answer)
@@ -1398,17 +1392,17 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
                 # Preserve the delivered question and use its existing answer-successor
                 # lifecycle. A revision's retained operator ruling is itself an answer.
                 if answer is None:
-                    _, revisions = order_revision.records(sys.modules[__name__], manifest)
+                    _, revisions = order_revision.records(_goal_owner(), manifest)
                     answer = revisions[-1][1]['authorization_text']
-                return goal_continuation.continue_coding(sys.modules[__name__], order, folder, manifest, answer,
+                return goal_continuation.continue_coding(_goal_owner(), order, folder, manifest, answer,
                     team_profile=team_profile, target_provider=target_provider, migrate_runtime=migrate_runtime)
             return _recover_manager_feedback(order, folder, manifest, answer=answer)
         if answer is not None:
-            if (manifest.get('expert_state') and manifest.get('manager_phase') in {'expert_pending', 'delegation_ready'}
+            if (manifest.get('expert_state') and manifest.get('manager_phase') in UNMANAGED_EXPERT_PHASES
                     and not manifest.get('coding_checkpoint') and team_profile is None and target_provider is None and not migrate_runtime):
                 return _recover_manager_feedback(order, folder, manifest, answer=answer)
             if (manifest.get('manager_state') is not None
-                    and manifest.get('manager_phase') in {'assignment_pending', 'feedback_pending', 'delegation_ready'}
+                    and manifest.get('manager_phase') in COORDINATOR_TURN_PHASES
                     and not (folder / 'outcome.json').exists()
                     and ((not manifest.get('coding_checkpoint') and manifest.get('manager_phase') == 'assignment_pending')
                          or (manifest.get('coding_checkpoint') and
@@ -1418,7 +1412,7 @@ def recover_goal(order: Path, evidence_dir: Path, *, answer=None, team_profile=N
                 return _recover_manager_feedback(order, folder, manifest, answer=answer)
             from ._compute_selection import missing_manager_profile
             manager_profile = missing_manager_profile(manifest) if restore_manager else None
-            return goal_continuation.continue_coding(sys.modules[__name__], order, folder, manifest, answer,
+            return goal_continuation.continue_coding(_goal_owner(), order, folder, manifest, answer,
                                                        team_profile=team_profile, target_provider=target_provider,
                                                        migrate_runtime=migrate_runtime, manager_profile=manager_profile)
         ref = manifest.get("review_checkpoint")

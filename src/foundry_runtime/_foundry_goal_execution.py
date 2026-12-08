@@ -1,20 +1,46 @@
 """One goal coding lifecycle; Foundry goal owns shared contracts and review."""
 from __future__ import annotations
-from ._compute_selection import backend_for_launcher
+from ._compute_selection import (
+    backend_for_launcher,
+    compute_for_kind,
+    freeze_roles,
+    resolve_goal_compute,
+    review_assignments,
+    team_kwargs,
+)
+import json
 from pathlib import Path
-from ._goal_contracts import CodingCheckpoint, GoalManifest, GoalOutcome, GoalRunConfig, ReviewCheckpoint
+import sys
+import uuid
+
+from . import _foundry_dispatch as dispatch
+from . import _foundry_goal_continuation as goal_continuation
+from . import _foundry_goal_usage as goal_usage
+from . import _task_identity
+from ._foundry_goal_delivery import STOP_OUTCOMES, artifacts, incomplete, stop_cause
+from ._foundry_goal_transitions import reserved_review_models
+from ._project_execution import AdmissionRefused, from_record
 from ._runtime_provenance import observe
 from ._task_deadline import goal_scope
+from .goal.contracts import CodingCheckpoint, GoalManifest, GoalOutcome, GoalRunConfig, ReviewCheckpoint
+from .goal.primitives import GoalBlocked
+from .goal.state_machine import (
+    LIVE_SETTLEMENT_ACTION_PHASES,
+    ManagerPhase,
+    phase_for_manager_action,
+    transition_manager_phase,
+)
+from .transports import resolve_executable
 
 
 def apply_live_readiness(manifest, checkpoint):
     """Consume a saved live decision only after its worker completion settles."""
     guidance = manifest.get('live_manager_decision') or {}
-    phases = {'await_input': 'awaiting_input', 'review': 'review_pending', 'deliver_artifacts': 'artifacts_pending'}
-    if checkpoint['returncode'] != 0 or guidance.get('action') not in phases:
+    if checkpoint['returncode'] != 0 or guidance.get('action') not in LIVE_SETTLEMENT_ACTION_PHASES:
         return
     decision = {**(manifest.get('execution_decision') or {}), 'manager': guidance}
-    manifest.update(execution_decision=decision, manager_phase=phases[guidance['action']])
+    manifest['execution_decision'] = decision
+    transition_manager_phase(manifest, LIVE_SETTLEMENT_ACTION_PHASES[guidance['action']])
     checkpoint['options']['execution_decision'] = decision
     return decision
 
@@ -27,18 +53,19 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, **kwargs):
 
 def _execute_with_config(cfg: GoalRunConfig):
     from . import foundry_goal as owner
-    from .foundry_goal import (
-        STOP_OUTCOMES, GoalBlocked, Path, _amendment, _candidate,
-        _fact, _finish_review, _git, _json_bytes, _record_usage,
-        _review_focus, _review_range, _session_from_log, _task_identity,
-        _write, amendment_prompt, artifacts, compute_for_kind, freeze_roles,
-        goal_continuation, goal_usage, incomplete, json, resolve_executable,
-        resolve_goal_compute, review_assignments, stop_cause, sys,
-        team_kwargs, uuid,
-    )
-    from . import _foundry_dispatch as dispatch
-    from ._project_execution import from_record, AdmissionRefused
-    from ._foundry_goal_transitions import reserved_review_models
+    _amendment = owner._amendment
+    _candidate = owner._candidate
+    _fact = owner._fact
+    _finish_review = owner._finish_review
+    _git = owner._git
+    _json_bytes = owner._json_bytes
+    _record_usage = owner._record_usage
+    _review_focus = owner._review_focus
+    _review_range = owner._review_range
+    _session_from_log = owner._session_from_log
+    _write = owner._write
+    _write_manifest = owner._write_manifest
+    amendment_prompt = owner.amendment_prompt
 
     target_worktree = cfg.target_worktree
     backend = cfg.backend
@@ -288,11 +315,11 @@ def _execute_with_config(cfg: GoalRunConfig):
                 'options': {**execution_options, 'manager_state': manager_state, 'execution_decision': execution_decision},
             }).to_dict()
             owner._publish_coding_checkpoint(evidence_dir, manifest, continued_coding, publish=False)
-            manifest['manager_phase'] = 'feedback_pending'
+            transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
     project_plan_prompt = plan_prompt
     def plan_prompt(body, decision):
         return _goal_scratch.prompt(project_plan_prompt(body, decision), manifest)
-    _write(evidence_dir / "manifest.json", manifest)
+    _write_manifest(evidence_dir, manifest)
     if retained is not None or follow_up_goal is None:
         announce(evidence_dir, manifest)
 
@@ -385,7 +412,8 @@ def _execute_with_config(cfg: GoalRunConfig):
                     migrated_manager = True
             guidance, manager_state, usage, manager_packet = response
             manifest.update(manager_state=manager_state, manager_packet=manager_packet,
-                live_manager_decision=guidance, manager_phase='dispatch_pending')
+                live_manager_decision=guidance)
+            transition_manager_phase(manifest, ManagerPhase.DISPATCH_PENDING)
             manifest['coordination_models'] = list(dict.fromkeys(m for m in [*manifest.get('coordination_models', []), manager_state.get('model')] if m))
             manifest['coordination'] = {**manifest.get('coordination', {}), 'status': _foundry_manager.coordination_status(manager_state),
                 'last_decision': guidance['evidence'], 'during_worker_turn': True}
@@ -455,9 +483,9 @@ def _execute_with_config(cfg: GoalRunConfig):
     def repeated_work_question(question, source):
         nonlocal phase
         phase = 'coding'
-        manifest['manager_phase'] = 'awaiting_input'
+        transition_manager_phase(manifest, ManagerPhase.AWAITING_INPUT)
         manifest['assignment_refusal_question'] = {'question': question, 'source': source}
-        _write(evidence_dir / 'manifest.json', manifest)
+        _write_manifest(evidence_dir, manifest)
         raise GoalBlocked(question, 'awaiting_input')
 
     # An explicit answer starts a new attempt; prior observations remain in the
@@ -495,8 +523,9 @@ def _execute_with_config(cfg: GoalRunConfig):
                 'review_refusal': {'reason': str(exc), 'workspace': exc.workspace,
                     'instruction': ('Delegate the remaining ordered work, including intermediate independent review through the existing worker; retain its evidence and continue toward the whole-goal handback.' if unfinished else
                         'Review requires a committed, clean candidate. Resolve the project handoff/commit prerequisites through the worker, or request an operator decision; then route again.')}}
-            manifest.update(manager_packet=manager_packet, manager_phase='feedback_pending')
-            _write(evidence_dir / 'manifest.json', manifest)
+            manifest['manager_packet'] = manager_packet
+            transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
+            _write_manifest(evidence_dir, manifest)
             return None
 
     try:
@@ -508,15 +537,16 @@ def _execute_with_config(cfg: GoalRunConfig):
                 if question:
                     if manager_answer is not None:
                         execution_decision = {**(execution_decision or {}), 'operator_answer': manager_answer}
-                    manifest['manager_phase'] = 'expert_pending'
-                    _write(evidence_dir / 'manifest.json', manifest)
+                    transition_manager_phase(manifest, ManagerPhase.EXPERT_PENDING)
+                    _write_manifest(evidence_dir, manifest)
                     answer = (execution_decision or {}).get('expert_consultation')
                     if not answer or answer.get('question') != question:
                         answer = experts.consult(_foundry_manager._turn, manifest['expert_state'], tree,
                                                  question, manifest['expert_packet']['prior_review'])
                     execution_decision = {**(execution_decision or {}), 'expert_consultation': answer}
-                    manifest.update(execution_decision=execution_decision, manager_phase='delegation_ready')
-                    _write(evidence_dir / 'manifest.json', manifest)
+                    manifest['execution_decision'] = execution_decision
+                    transition_manager_phase(manifest, ManagerPhase.DELEGATION_READY)
+                    _write_manifest(evidence_dir, manifest)
             manager_repeat = False
             manager_packet = {"stage": "assign", "run_id": run_id, "order": manifest["order"],
                 'tier_escalation': (execution_decision or {}).get('tier_escalation'),
@@ -611,9 +641,9 @@ def _execute_with_config(cfg: GoalRunConfig):
                     except BaseException as exc:
                         if getattr(exc, 'manager_packet', None) is not None:
                             manifest['manager_packet'] = exc.manager_packet
-                            if manifest.get('manager_phase') == 'delegation_ready':
-                                manifest['manager_phase'] = 'feedback_pending'
-                            _write(evidence_dir / 'manifest.json', manifest)
+                            if manifest.get('manager_phase') == ManagerPhase.DELEGATION_READY:
+                                transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
+                            _write_manifest(evidence_dir, manifest)
                         if getattr(exc, 'manager_usage', None) is not None:
                             _write(evidence_dir / 'manager-usage.json', exc.manager_usage)
                         elif getattr(exc, 'analyst', None) is not None:
@@ -645,11 +675,10 @@ def _execute_with_config(cfg: GoalRunConfig):
                             manifest['coordination'] = {**manifest.get('coordination', {}),
                                 'status': _foundry_manager.coordination_status(manager_state),
                                 'last_decision': guidance['evidence']}
-                        manifest.update(manager_state=manager_state, manager_packet=manager_packet, execution_decision=execution_decision,
-                                        manager_phase='feedback_pending' if late_update else {'review': 'review_pending', 'deliver_artifacts': 'artifacts_pending',
-                                                       'await_input': 'awaiting_input'}.get(guidance['action'], 'delegation_ready'))
+                        manifest.update(manager_state=manager_state, manager_packet=manager_packet, execution_decision=execution_decision)
+                        transition_manager_phase(manifest, phase_for_manager_action(guidance['action'], late_update=bool(late_update)))
                         _write(evidence_dir / 'manager-usage.json', manager_usage)
-                        _write(evidence_dir / 'manifest.json', manifest)
+                        _write_manifest(evidence_dir, manifest)
                         if late_update:
                             continue
                         if guidance['action'] == 'await_input':
@@ -725,10 +754,10 @@ def _execute_with_config(cfg: GoalRunConfig):
                     policy['launch_context'] = launch_context
                 resume_policy = {**policy, **({'execution_decision': {'manager': assignment}} if assignment else {})}
                 if manager_state is not None or manifest.get('expert_state'):
-                    manifest['manager_phase'] = 'dispatch_pending'
+                    transition_manager_phase(manifest, ManagerPhase.DISPATCH_PENDING)
                     manifest['dispatch_assignment'] = (assignment or {}).get('evidence')
                     manifest.pop('live_manager_decision', None)
-                    _write(evidence_dir / 'manifest.json', manifest)
+                    _write_manifest(evidence_dir, manifest)
                 from ._goal_intervention import live_scope
                 try:
                     with live_scope(live_decision if (manager_state or {}).get('live_coordination') == 1 else None,
@@ -795,16 +824,17 @@ def _execute_with_config(cfg: GoalRunConfig):
                     retain_events(manifest, [event])
                     manager_packet = carry_events(manifest, {**manager_packet, 'stage': 'worker_returned',
                         'admission_refused': event, 'worker_started': False})
-                    manifest.update(manager_packet=manager_packet, manager_phase='feedback_pending')
+                    manifest['manager_packet'] = manager_packet
+                    transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
                     if repeated:
                         question = ('Manager repeated an identical refused assignment or the same objection without new evidence. Commander ruling required. '
                                     + event['judgement'])
-                        manifest['manager_phase'] = 'awaiting_input'
+                        transition_manager_phase(manifest, ManagerPhase.AWAITING_INPUT)
                         manifest['assignment_refusal_question'] = {'question': question,
                             'source': 'repeated_admission_refusal', 'receipt': event['receipt']}
-                        _write(evidence_dir / 'manifest.json', manifest)
+                        _write_manifest(evidence_dir, manifest)
                         raise GoalBlocked(question, 'awaiting_input')
-                    _write(evidence_dir / 'manifest.json', manifest)
+                    _write_manifest(evidence_dir, manifest)
                     continue
                 rc, log, output = result
                 if rc:
@@ -874,7 +904,8 @@ def _execute_with_config(cfg: GoalRunConfig):
                             manager_packet['member_tier_decisions'] = [{**decision,
                                 'decision_id': hashlib.sha256(json.dumps(decision, sort_keys=True).encode()).hexdigest()[:16],
                                 'status': 'manager_answer_required'} for decision in member_decisions]
-                    manifest.update(manager_phase='feedback_pending', manager_packet=manager_packet)
+                    manifest['manager_packet'] = manager_packet
+                    transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
                     execution_decision = apply_live_readiness(manifest, checkpoint) or execution_decision
                     if manager_answer is not None:
                         manager_packet['operator_answer'] = manager_answer
@@ -1064,12 +1095,12 @@ def _execute_with_config(cfg: GoalRunConfig):
         if getattr(exc, 'dispatch_package', None) and manifest.get('manager_phase') == 'dispatch_pending':
             manifest['pending_dispatch'] = _fact(exc.dispatch_package)
             _write(evidence_dir / 'manifest.json', manifest)
-        elif ((manager_state is not None or manifest.get('expert_state')) and manifest.get('manager_phase') == 'dispatch_pending'
+        elif ((manager_state is not None or manifest.get('expert_state')) and manifest.get('manager_phase') == ManagerPhase.DISPATCH_PENDING
                 and isinstance(getattr(exc, 'dispatch_stop', None), DispatchNotStarted)):
             # The dispatcher owns proof that no worker turn started. Preserve
             # the same decision for an explicit retry after resolving its refusal.
-            manifest['manager_phase'] = 'delegation_ready'
-            _write(evidence_dir / 'manifest.json', manifest)
+            transition_manager_phase(manifest, ManagerPhase.DELEGATION_READY)
+            _write_manifest(evidence_dir, manifest)
         raise
     finally:
         if phase != "review":
