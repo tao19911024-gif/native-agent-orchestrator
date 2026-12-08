@@ -41,7 +41,7 @@ def test_golden_json_serialization_digest_stability():
     assert goal._sha(goal._json_bytes(round_tripped)) == goal._sha(raw)
 
 
-def test_golden_goal_records_on_disk_contract(external, tmp_path, monkeypatch):
+def test_golden_goal_records_on_disk_contract(external, tmp_path, monkeypatch):  # noqa: F811
     """Verify end-to-end manifest, checkpoints, usage and outcome keys remain backward-compatible."""
     from foundry_runtime import _foundry_dispatch as dispatch
 

@@ -311,49 +311,64 @@ def artifacts(owner, decision, tree, rc, session, evidence):
                 facts.append({'path': str(path), 'sha256': digest})
     except (OSError, ValueError, TypeError) as exc:
         raise owner.GoalBlocked('artifact handoff is unreadable: ' + str(exc), 'coding_incomplete') from exc
-    return {'status': 'artifacts_delivered', 'acceptance_pending': True, 'integration_pending': False,
-            'artifacts': facts, 'reason': decision['instruction'], 'reviews': [],
-            'coding_session': session, 'coding': {'returncode': rc, 'evidence': evidence},
-            'next_action': 'Inspect the named artifact hashes and acceptance evidence with the order owner. '
-                           'This is a delivery receipt, not candidate_verified or independent review. '
-                           'If work remains, answer through --recover-goal with --prompt-file in the original task.'}
+    from ._goal_contracts import GoalOutcome
+    return GoalOutcome.from_artifacts(
+        artifacts=facts,
+        reason=decision['instruction'],
+        coding_session=session,
+        returncode=rc,
+        evidence=evidence,
+        next_action=(
+            'Inspect the named artifact hashes and acceptance evidence with the order owner. '
+            'This is a delivery receipt, not candidate_verified or independent review. '
+            'If work remains, answer through --recover-goal with --prompt-file in the original task.'
+        ),
+    ).to_dict()
 
 
 def incomplete(exc, rc, coding_evidence, coding_session, manager_state, manifest):
-    outcome = {"status": exc.status, "integration_pending": False,
-               "reason": str(exc), "workspace": exc.workspace,
-               "coding": {"returncode": rc, "evidence": coding_evidence},
-               "reviews": [], "coding_session": coding_session,
-               "next_action": "Read the coding report and resolve the unfinished handoff in the existing task; "
-                              "continue with --order <original order> --foundry-goal "
-                              "--recover-goal <this directory> --prompt-file <answer>. "
-                              "An already committed candidate can use --foundry-review. "
-                              "This result is not a review BLOCK and does not trigger automatic correction."}
+    from ._goal_contracts import GoalOutcome
+    default_next_action = (
+        "Read the coding report and resolve the unfinished handoff in the existing task; "
+        "continue with --order <original order> --foundry-goal "
+        "--recover-goal <this directory> --prompt-file <answer>. "
+        "An already committed candidate can use --foundry-review. "
+        "This result is not a review BLOCK and does not trigger automatic correction."
+    )
+    input_request = None
+    next_action = default_next_action
     if (manifest.get('candidate_closure') or {}).get('status') in ('failed', 'not_evaluated'):
-        outcome['next_action'] = (
+        next_action = (
             'Inspect the closure receipt and correct the verification environment or candidate. '
             'Use --recover-goal without --prompt-file to retry closure and review of the unchanged candidate.')
         if coding_session and (manifest.get('delivery_context') or {}).get('mode') != 'review-only':
-            outcome['next_action'] += ' To request a coding correction, use --recover-goal with --prompt-file.'
+            next_action += ' To request a coding correction, use --recover-goal with --prompt-file.'
         else:
-            outcome['next_action'] += ' Use a named-candidate review for a different committed candidate.'
-        return outcome
-    if manifest.get('manager_phase') == 'awaiting_input':
+            next_action += ' Use a named-candidate review for a different committed candidate.'
+    elif manifest.get('manager_phase') == 'awaiting_input':
         decision = manifest['execution_decision']['manager']
-        outcome['input_request'] = {'question': decision['instruction'], 'call_id': decision['call_id'],
-                                    'decision': decision['evidence']}
+        input_request = {'question': decision['instruction'], 'call_id': decision['call_id'],
+                         'decision': decision['evidence']}
         if manifest.get('assignment_refusal_question'):
-            outcome['input_request'].update(manifest['assignment_refusal_question'])
-        outcome['next_action'] = ('Provide the actual operator answer through the original goal --recover-goal '
+            input_request.update(manifest['assignment_refusal_question'])
+        next_action = ('Provide the actual operator answer through the original goal --recover-goal '
             'with --prompt-file. Without an answer recovery returns this same request without model calls. '
             'Question delivery/acceptance is not approval; no worker or manager is running to wait.')
-        return outcome
-    if manager_state is not None and not manifest.get('coding_checkpoint'):
-        outcome['next_action'] = (
+    elif manager_state is not None and not manifest.get('coding_checkpoint'):
+        next_action = (
             "The manager requested review before coding in this invocation, but the candidate is not "
             "reviewable; no worker was dispatched by this invocation. This directory has no coding "
             "checkpoint to answer. Inspect the task and workspace: for a new task, start a new goal "
             "with clarified coding instructions; for an answer continuation, supply a clarified answer from "
             "its parent run; for an amendment, re-run --amend-from on the original review outcome. "
             "This result is not a review BLOCK.")
-    return outcome
+    return GoalOutcome.from_incomplete(
+        status=exc.status,
+        reason=str(exc),
+        workspace=exc.workspace,
+        returncode=rc,
+        evidence=coding_evidence,
+        coding_session=coding_session,
+        next_action=next_action,
+        input_request=input_request,
+    ).to_dict()

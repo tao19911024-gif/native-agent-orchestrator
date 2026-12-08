@@ -32,6 +32,7 @@ from . import _foundry_goal_continuation as goal_continuation
 from . import _task_identity
 from . import _foundry_order_revision as order_revision
 from ._foundry_goal_delivery import STOP_OUTCOMES, artifacts, candidate, incomplete, retained_stop_cause, stop_cause
+from ._goal_contracts import CodingCheckpoint, FileFact, GoalManifest, GoalOutcome
 
 
 class GoalBlocked(ValueError):
@@ -71,13 +72,19 @@ def _write(path, value):
 
 
 def _fact(path):
-    path = Path(path).resolve(strict=True)
-    with path.open("rb") as stream:
-        return {"path": str(path), "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+    return FileFact.from_path(path).to_dict()
 
 
 def _publish_coding_checkpoint(folder, manifest, checkpoint, *, checkpoint_path=None, publish=True):
     """Keep the manifest's prior input until its replacement pointer is durable."""
+    validated_checkpoint = (
+        checkpoint.to_dict()
+        if isinstance(checkpoint, CodingCheckpoint)
+        else CodingCheckpoint.from_dict(checkpoint).to_dict()
+    )
+    if publish:
+        # Validate the owning manifest before archiving or replacing checkpoint bytes on disk.
+        GoalManifest.from_dict({k: v for k, v in manifest.items() if k != 'pending_dispatch'})
     prior = manifest.get('coding_checkpoint')
     if prior and publish:
         archived = folder / ('coding-checkpoint-' + prior['sha256'] + '.json')
@@ -89,18 +96,23 @@ def _publish_coding_checkpoint(folder, manifest, checkpoint, *, checkpoint_path=
             os.replace(temporary, archived)
         goal_usage._reference({**prior, 'path': str(archived)})
     path = Path(checkpoint_path) if checkpoint_path is not None else folder / 'coding-checkpoint.json'
-    _write(path, checkpoint)
+    _write(path, validated_checkpoint)
     manifest['coding_checkpoint'] = _fact(path)
     manifest.pop('pending_dispatch', None)
     if publish:
-        _write(folder / 'manifest.json', manifest)
+        _write(folder / 'manifest.json', GoalManifest.from_dict(manifest).to_dict())
 
 
 def _publish_outcome(folder, outcome):
     """Finalize goal storage and usage before publishing the completed outcome."""
+    outcome_dict = (
+        outcome.to_dict()
+        if isinstance(outcome, GoalOutcome)
+        else GoalOutcome.from_dict(outcome).to_dict()
+    )
     manifest = json.loads((folder / 'manifest.json').read_bytes())
     if 'disposable_scratch' not in manifest:
-        _write(folder / 'outcome.json', outcome)
+        _write(folder / 'outcome.json', outcome_dict)
         return
     from ._goal_scratch import reclaim
     usage_path = folder / 'usage.json'
@@ -109,16 +121,21 @@ def _publish_outcome(folder, outcome):
                                    'bytes_reclaimed': 0, 'files_removed': 0}
     if prior.get('status') == 'reclaiming':
         prior = {**prior, 'accounting': 'partial_after_interruption'}
-    if outcome.get('status') in {'candidate_verified', 'artifacts_delivered'}:
+    if outcome_dict.get('status') in {'candidate_verified', 'artifacts_delivered'}:
         # An interrupted cleanup resumes through the existing review/manager
         # checkpoint. Never leave a success outcome pointing at mutable usage.
         usage['scratch'] = {**prior, 'status': 'reclaiming'}
         _write(usage_path, usage)
-    usage['scratch'] = reclaim(folder, manifest, outcome, prior)
+    usage['scratch'] = reclaim(folder, manifest, outcome_dict, prior)
     _write(usage_path, usage)
-    outcome['task_usage'] = _fact(usage_path)
-    outcome['delivery_report'] = goal_usage.delivery_report(outcome, usage, manifest.get('delivery_context'))
-    _write(folder / 'outcome.json', outcome)
+    outcome_dict['task_usage'] = _fact(usage_path)
+    outcome_dict['delivery_report'] = goal_usage.delivery_report(outcome_dict, usage, manifest.get('delivery_context'))
+    final_outcome = GoalOutcome.from_dict(outcome_dict).to_dict()
+    if isinstance(outcome, dict):
+        outcome.clear()
+        outcome.update(final_outcome)
+    _write(folder / 'outcome.json', final_outcome)
+    return final_outcome
 
 
 @contextmanager
@@ -1082,43 +1099,55 @@ def _finish_review_owned(checkpoint, folder, *, resume=False, transfer_role=None
         host = [] if retained_only else ([f for f in context.get("project_review", {}).get("findings", []) if f["severity"] in _BLOCKING_SEVERITIES]
                 if context.get("project_record") else dispatch._project_adapter(None).host_findings(context))
         accepted = all(review["verdict"] == "PASS" for review in reviews) and not host
-        outcome = {"status": ("review_recorded" if retained_only else "candidate_verified") if accepted else "review_blocked",
-                   "candidate_commit": context["candidate_commit"], "integration_pending": accepted and not retained_only,
-                   "coding": checkpoint["coding"], "reviews": reviews, **({"host_findings": host} if host else {}),
-                   "review_sessions": sessions, "native": native}
-        if retained_only:
-            outcome['retained_recovery'] = {'model_calls': 0, 'acceptance_evaluated': False,
-                'current_head': _git(tree, 'rev-parse', 'HEAD').decode().strip()}
-        if checkpoint.get('implementation_evidence'):
-            outcome['implementation_evidence'] = participation
-            outcome['model_independence'] = checkpoint['model_independence']
+        retained_recovery_info = (
+            {
+                'model_calls': 0,
+                'acceptance_evaluated': False,
+                'current_head': _git(tree, 'rev-parse', 'HEAD').decode().strip(),
+            }
+            if retained_only
+            else None
+        )
+        project_acceptance = None
         if not retained_only and context.get("project_record"):
             from ._project_execution import from_record
             from . import _foundry_dispatch as dispatch
             try:
                 project = from_record(context["project_record"])
-                outcome["project_acceptance"] = project.accept_result(folder,
+                project_acceptance = project.accept_result(folder,
                     task={"order": checkpoint["order"], "run_id": checkpoint["run_id"]},
                     subject={"base_commit": context.get('integration_base', {}).get('base_commit', _review_goal_base(context)), "candidate_commit": context["candidate_commit"],
                              "review_verdicts": reviews}, env=dispatch._utf8_env())
             except (OSError, ValueError) as exc:
-                outcome["project_acceptance"] = {"status": "not_evaluated", "source": "project_check", "error": str(exc)}
-        if checkpoint.get("coding_session"):
-            outcome["coding_session"] = checkpoint["coding_session"]
-        if manifest.get('review_tier_decisions'):
-            outcome['review_tier_decisions'] = manifest['review_tier_decisions']
+                project_acceptance = {"status": "not_evaluated", "source": "project_check", "error": str(exc)}
         review_evidence = goal_usage.review_execution_evidence(native)
-        if review_evidence:
-            outcome['review_execution_evidence'] = review_evidence
+        outcome = GoalOutcome.from_review(
+            status=("review_recorded" if retained_only else "candidate_verified") if accepted else "review_blocked",
+            candidate_commit=context["candidate_commit"],
+            integration_pending=accepted and not retained_only,
+            coding=checkpoint["coding"],
+            reviews=reviews,
+            host_findings=host or None,
+            review_sessions=sessions,
+            native=native,
+            retained_recovery=retained_recovery_info,
+            implementation_evidence=participation if checkpoint.get('implementation_evidence') else None,
+            model_independence=checkpoint.get('model_independence') if checkpoint.get('implementation_evidence') else None,
+            project_acceptance=project_acceptance,
+            coding_session=checkpoint.get("coding_session") or None,
+            review_tier_decisions=manifest.get('review_tier_decisions') or None,
+            review_execution_evidence=review_evidence or None,
+        ).to_dict()
     except (GoalBlocked, RuntimeError, OSError) as exc:
         if not resume and not retained_only:
-            outcome = {'status': 'review_blocked', 'candidate_commit': context['candidate_commit'],
-                       'coding': checkpoint['coding'], 'reviews': completed_reviews or [], 'reason': str(exc),
-                       'review_completion_required': True}
-            if getattr(exc, 'workspace', None) is not None:
-                outcome['workspace'] = exc.workspace
-            if manifest.get('review_tier_decisions'):
-                outcome['review_tier_decisions'] = manifest['review_tier_decisions']
+            outcome = GoalOutcome.review_refused(
+                candidate_commit=context['candidate_commit'],
+                coding=checkpoint['coding'],
+                reviews=completed_reviews or [],
+                reason=str(exc),
+                workspace=getattr(exc, 'workspace', None),
+                review_tier_decisions=manifest.get('review_tier_decisions') or None,
+            ).to_dict()
         raise
     finally:
         if outcome is not None and 'review_range' in context:
