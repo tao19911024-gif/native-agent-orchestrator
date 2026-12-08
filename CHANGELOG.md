@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0a136 — 2026-12-08
+
+- Add three-tier Antigravity Gemini-4 model hierarchy (`hydrogen` -> `carbon` -> `neon`) with short CLI tier aliases, automatic tier escalation and baseline reset across auto-amend rounds, token-saving subagent/read/batch-edit execution discipline, and cross-vendor `sonnet-astra` / `sonnet-sol` review profiles.
+- Support shared repository `<git_common_dir>/pdcl-dispatch/launch-defaults.json` fallbacks for CodeGraph launch configuration, disposable scratch, and default staffing (`agy_coding_model`) without altering frozen worktree `descriptor_sha256` records, and extend initial `codegraph init` timeout for large monorepos.
+
 ## 0.1.0a135 — 2026-12-08
 
 - Organize runtime internals into five acyclic subpackages (`custody`, `staffing`, `transports`, `goal`, `observation`) with stdlib typed record schemas (`goal.contracts`), an explicit manager/goal transition state machine (`goal.state_machine`), crash-atomic turn handle publication, and zero third-party Python runtime dependencies.
