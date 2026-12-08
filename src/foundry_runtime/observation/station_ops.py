@@ -112,16 +112,19 @@ def _inspect_worktree_lock(workspace: Path) -> dict[str, Any]:
         return {"present": False, "state": "clear"}
     try:
         payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return {"present": True, "state": "unreadable_lock", "error": "lock file is not a JSON object"}
         owner_pid = payload.get("owner_pid") or payload.get("pid")
         owner_ct = payload.get("owner_creation_time")
-        exited = (
-            process_identity_exited(owner_pid, owner_ct)
-            if (isinstance(owner_pid, int) and owner_ct is not None)
-            else None
-        )
+        exited = None
+        if isinstance(owner_pid, int) and owner_ct is not None:
+            try:
+                exited = process_identity_exited(owner_pid, owner_ct)
+            except OSError:
+                exited = None
         return {
             "present": True,
-            "state": "stale_lock" if exited is True else "running",
+            "state": "stale_lock" if exited is True else "running" if exited is False else "unverified_lock",
             "tag": payload.get("tag"),
             "launcher": payload.get("launcher"),
             "attempt_id": payload.get("attempt_id"),
@@ -131,18 +134,19 @@ def _inspect_worktree_lock(workspace: Path) -> dict[str, Any]:
         return {"present": True, "state": "unreadable_lock", "error": str(exc)}
 
 
-def _collect_recent_station_goals(
+def _index_unfinished_goals_by_evidence_root(
     evidence_root: Path,
-    workspace_norm: str,
     *,
-    max_recent_goals: int = 20,
-) -> list[dict[str, Any]]:
-    """Inspect only bounded recent goal directories matching `workspace_norm`."""
-    if max_recent_goals <= 0 or not evidence_root.is_dir():
-        return []
+    scan_limit: int = 200,
+) -> dict[str, list[dict[str, Any]]]:
+    """Scan a shared or per-station `evidence_root` once and bucket unfinished goals by worktree."""
+    by_worktree: dict[str, list[dict[str, Any]]] = {}
+    if scan_limit <= 0 or not evidence_root.is_dir():
+        return by_worktree
+    from .._foundry_goal_auto import active_round
+
     candidates: list[tuple[float, Path]] = []
     try:
-        # Goals live either directly at `<evidence_root>/goal-*` or `<evidence_root>/<TAG>/goal-*`.
         for child in evidence_root.iterdir():
             if not child.is_dir():
                 continue
@@ -153,46 +157,52 @@ def _collect_recent_station_goals(
                     if sub.is_dir() and (sub / "manifest.json").is_file():
                         candidates.append((sub.stat().st_mtime, sub))
     except OSError:
-        return []
+        return by_worktree
 
     candidates.sort(key=lambda pair: pair[0], reverse=True)
-    matched: list[dict[str, Any]] = []
-    for _, goal_dir in candidates[:max_recent_goals]:
+    for _, goal_dir in candidates[:scan_limit]:
         try:
             manifest = json.loads((goal_dir / "manifest.json").read_bytes())
-            wt = manifest.get("worktree")
-            if not wt or _norm_path(wt) != workspace_norm:
+            active_dir, active_manifest = (
+                active_round(goal_dir, manifest)
+                if manifest.get("mode") == "auto-amend"
+                else (goal_dir, manifest)
+            )
+            wt = manifest.get("worktree") or active_manifest.get("worktree")
+            if not wt:
                 continue
-            outcome_path = goal_dir / "outcome.json"
+            outcome_path = active_dir / "outcome.json"
+            if not outcome_path.is_file() and (goal_dir / "outcome.json").is_file():
+                outcome_path = goal_dir / "outcome.json"
             outcome = json.loads(outcome_path.read_bytes()) if outcome_path.is_file() else None
             outcome_status = outcome.get("status") if isinstance(outcome, dict) else None
             if outcome_status in {"candidate_verified", "artifacts_delivered", "review_recorded"}:
                 continue
             next_action = None
             next_invocation = None
-            waiting_on = None
+            waiting_for = None
             try:
                 summary = goal_followup_status(goal_dir)["summary"]
                 next_action = summary.get("next_action")
                 next_invocation = summary.get("next_invocation")
-                waiting_on = summary.get("waiting_on")
+                waiting_for = summary.get("waiting_for")
             except Exception:
                 pass
-            matched.append(
+            by_worktree.setdefault(_norm_path(wt), []).append(
                 {
                     "goal": str(goal_dir.resolve()),
-                    "tag": manifest.get("tag"),
-                    "run_id": manifest.get("run_id"),
-                    "manager_phase": manifest.get("manager_phase"),
+                    "tag": manifest.get("tag") or active_manifest.get("tag"),
+                    "run_id": manifest.get("run_id") or active_manifest.get("run_id"),
+                    "manager_phase": active_manifest.get("manager_phase"),
                     "outcome_status": outcome_status or "in_progress",
-                    "waiting_on": waiting_on,
+                    "waiting_for": waiting_for,
                     "next_action": next_action,
                     "next_invocation": next_invocation,
                 }
             )
         except Exception:
             continue
-    return matched
+    return by_worktree
 
 
 def inspect_station_board(
@@ -204,6 +214,8 @@ def inspect_station_board(
     """Build a multi-worktree operational status board across selected descriptors."""
     descriptor_paths = _discover_descriptor_paths(catalog=catalog, project_configs=project_configs)
     intent_cache: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    goals_cache: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    scan_limit = max(max_recent_goals * max(1, len(descriptor_paths)), max_recent_goals)
     stations: list[dict[str, Any]] = []
 
     for desc_path in descriptor_paths:
@@ -242,6 +254,7 @@ def inspect_station_board(
         if common_key not in intent_cache:
             intent_cache[common_key] = _collect_unresolved_intents_by_common_dir(common_dir)
         unresolved_intents = intent_cache[common_key].get(ws_norm, [])
+        journal_errors = intent_cache[common_key].get("__errors__", [])
 
         try:
             branch = project_git(workspace, "branch", "--show-current")
@@ -262,26 +275,28 @@ def inspect_station_board(
             git_error = None
 
         lock_info = _inspect_worktree_lock(workspace)
-        active_goals = _collect_recent_station_goals(
-            evidence_root,
-            ws_norm,
-            max_recent_goals=max_recent_goals,
-        )
+        ev_key = _norm_path(evidence_root)
+        if ev_key not in goals_cache:
+            goals_cache[ev_key] = _index_unfinished_goals_by_evidence_root(
+                evidence_root,
+                scan_limit=scan_limit,
+            )
+        active_goals = goals_cache[ev_key].get(ws_norm, [])[: max(0, max_recent_goals)]
 
-        if git_error:
+        if git_error or journal_errors:
             station_state = "attention_required"
         elif lock_info["state"] == "running" or any(
-            g["outcome_status"] == "in_progress" and g.get("waiting_on") in {"worker", "coordinator", "controller", "provider_capacity"}
+            g["outcome_status"] == "in_progress" and g.get("waiting_for") in {"worker", "coordinator", "controller", "provider_capacity"}
             for g in active_goals
         ):
             station_state = (
                 "quota_blocked"
-                if any(g.get("waiting_on") == "provider_capacity" for g in active_goals)
+                if any(g.get("waiting_for") == "provider_capacity" for g in active_goals)
                 else "running"
             )
         elif any(g["outcome_status"] == "awaiting_input" or g["manager_phase"] == "awaiting_input" for g in active_goals):
             station_state = "awaiting_input"
-        elif lock_info["state"] in {"stale_lock", "unreadable_lock"} or unresolved_intents or active_goals:
+        elif lock_info["state"] in {"stale_lock", "unreadable_lock", "unverified_lock"} or unresolved_intents or active_goals:
             station_state = "attention_required"
         else:
             station_state = "idle"
@@ -296,6 +311,7 @@ def inspect_station_board(
                 "head": head,
                 "clean": clean,
                 **({"git_error": git_error} if git_error else {}),
+                **({"journal_errors": journal_errors} if journal_errors else {}),
                 "default_provider": project.get("default_provider"),
                 "station_state": station_state,
                 "lock": lock_info,
@@ -389,7 +405,7 @@ def _check_station_codegraph(workspace: Path, project: dict[str, Any]) -> dict[s
             "executable": str(argv[0]),
         }
 
-    ignore_run = raw_git(["check-ignore", "-q", "--", ".codegraph/.gitignore"], workspace, timeout=5)
+    ignore_run = raw_git(["check-ignore", "-q", "--", ".codegraph/codegraph.db"], workspace, timeout=5)
     gitignored = ignore_run.returncode == 0
 
     db_path = workspace / ".codegraph" / "codegraph.db"
@@ -521,8 +537,11 @@ def run_station_doctor(
         if common_key not in intent_cache:
             intent_cache[common_key] = _collect_unresolved_intents_by_common_dir(common_dir)
         unresolved = intent_cache[common_key].get(_norm_path(workspace), [])
+        journal_errs = intent_cache[common_key].get("__errors__", [])
         if unresolved:
             warnings.append(f"{len(unresolved)} unresolved execution intent(s) recorded for this worktree")
+        if journal_errs:
+            errors.append(f"{len(journal_errs)} unreadable execution intent journal(s) in git_common_dir")
 
         storage = {
             "workspace": _disk_free_info(workspace),

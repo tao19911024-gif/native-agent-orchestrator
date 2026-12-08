@@ -90,6 +90,18 @@ def test_foundry_board_aggregates_shared_worktree_stations_and_paused_goals(tmp_
     assert rc_table == 0
     assert "STATION" in table_text and "proj-main" in table_text and "awaiting_input" in table_text
 
+    # Malformed non-object JSON lock on `proj-main` must report `attention_required` cleanly without crashing.
+    bad_lock = repo_main / ".pdcl-executor.lock"
+    bad_lock.write_text('["not", "an", "object"]', encoding="utf-8")
+    try:
+        assert main(["board", "--catalog", str(catalog_dir)]) == 0
+        board_bad_lock = json.loads(capsys.readouterr().out)
+        main_row = next(r for r in board_bad_lock["stations"] if r["station"] == "proj-main")
+        assert main_row["lock"]["state"] == "unreadable_lock"
+        assert main_row["station_state"] == "attention_required"
+    finally:
+        bad_lock.unlink(missing_ok=True)
+
 
 def test_foundry_doctor_verifies_healthy_codegraph_and_detects_missing_rules(tmp_path, capsys):
     import sys

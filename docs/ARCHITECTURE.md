@@ -43,6 +43,7 @@ Managed goals persist their durable coordination phase in `manifest.json` under 
 stateDiagram-v2
     [*] --> assignment_pending : Managed goal initialized
     [*] --> expert_pending : Unmanaged pre-dispatch expert consultation
+    [*] --> delegation_ready : Unmanaged continuation reuses cached expert answer
     expert_pending --> delegation_ready : Consultation recorded
     assignment_pending --> delegation_ready : Manager delegates slice
     assignment_pending --> awaiting_input : Manager requests operator ruling

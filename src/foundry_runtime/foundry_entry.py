@@ -564,7 +564,7 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 from . import foundry_goal
                 try:
                     resolved_base, resolved_head = foundry_goal._review_range(
-                        Path(dry_ws).resolve(), a.review_base, a.review_head, retained_only=True
+                        Path(dry_ws).resolve(), a.review_base, a.review_head
                     )
                     extra_checks["review_range"] = {"base": resolved_base, "head": resolved_head}
                 except Exception as exc:

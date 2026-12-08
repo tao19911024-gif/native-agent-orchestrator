@@ -90,6 +90,9 @@ def test_manager_state_machine_transitions_and_invariants():
     assert transition_manager_phase(manifest, phase_for_manager_action("await_input")) == "awaiting_input"
     assert transition_manager_phase(manifest, ManagerPhase.DELEGATION_READY) == "delegation_ready"
 
+    # Unmanaged continuation reusing a cached expert consultation enters delegation_ready directly from None.
+    assert validate_manager_transition(None, ManagerPhase.DELEGATION_READY) == "delegation_ready"
+
     # Illegal transitions and invalid phases must be rejected deterministically.
     with pytest.raises(ValueError, match="illegal manager_phase transition"):
         validate_manager_transition(None, ManagerPhase.REVIEW_PENDING)
