@@ -79,19 +79,15 @@ def _quota_handoff(state, record, row):
 
 
 def configuration(profile, folder):
+    from ._goal_contracts import ManagerStateConfig
     selected = manager_compute(profile)
     expert = {**selected, 'model': model('fable')} if profile == 'opus' else dict(selected)
-    return {'profile': profile, **selected, 'native_dir': str(Path(folder).resolve()), 'last_call_id': None, 'artifact_delivery': True,
-            'design_convergence': 1,
-            'review_convergence': 2,
-            'goal_completion': 1,
-            'quota_recovery': 1,
-            'context_reuse': 1,
-            'effective_coordination': 1,
-            'claude_live_events': 1,
-            'live_coordination': 1,
-            'scope_question_policy': 1,
-            'expert': expert}
+    return ManagerStateConfig.create(
+        profile=profile,
+        selected_compute=selected,
+        native_dir=folder,
+        expert=expert,
+    ).to_dict()
 
 
 def coordination_status(state):

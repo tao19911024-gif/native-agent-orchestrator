@@ -1,64 +1,112 @@
 """One goal coding lifecycle; Foundry goal owns shared contracts and review."""
 from __future__ import annotations
-from ._compute_selection import backend_for_launcher
+from ._compute_selection import (
+    backend_for_launcher,
+    compute_for_kind,
+    freeze_roles,
+    resolve_goal_compute,
+    review_assignments,
+    team_kwargs,
+)
+import json
 from pathlib import Path
+import sys
+import uuid
+
+from . import _foundry_dispatch as dispatch
+from . import _foundry_goal_continuation as goal_continuation
+from . import _foundry_goal_usage as goal_usage
+from . import _task_identity
+from ._foundry_goal_delivery import STOP_OUTCOMES, stop_cause
+from ._foundry_goal_transitions import reserved_review_models
+from ._project_execution import AdmissionRefused, from_record
 from ._runtime_provenance import observe
 from ._task_deadline import goal_scope
+from .goal.contracts import CodingCheckpoint, GoalManifest, GoalOutcome, GoalRunConfig, ReviewCheckpoint
+from .goal.primitives import GoalBlocked
+from .goal.state_machine import (
+    LIVE_SETTLEMENT_ACTION_PHASES,
+    ManagerPhase,
+    phase_for_manager_action,
+    transition_manager_phase,
+)
 
 
 def apply_live_readiness(manifest, checkpoint):
     """Consume a saved live decision only after its worker completion settles."""
     guidance = manifest.get('live_manager_decision') or {}
-    phases = {'await_input': 'awaiting_input', 'review': 'review_pending', 'deliver_artifacts': 'artifacts_pending'}
-    if checkpoint['returncode'] != 0 or guidance.get('action') not in phases:
+    if checkpoint['returncode'] != 0 or guidance.get('action') not in LIVE_SETTLEMENT_ACTION_PHASES:
         return
     decision = {**(manifest.get('execution_decision') or {}), 'manager': guidance}
-    manifest.update(execution_decision=decision, manager_phase=phases[guidance['action']])
+    manifest['execution_decision'] = decision
+    transition_manager_phase(manifest, LIVE_SETTLEMENT_ACTION_PHASES[guidance['action']])
     checkpoint['options']['execution_decision'] = decision
     return decision
 
 
 @goal_scope
-def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_worktree=None,
-             backend="codex", analyst_model=None, analyst_effort=None,
-             coding_model=None, coding_effort=None, role_compute=None,
-             coding_launcher="app-server", app_server_policy=None,
-             predispatch_receipt=None, review_range=None, amend_from=None, coding_session=None, amend_prompt=None,
-             compute_assignment=None, native_team=None, continuation=None, execution_decision=None, launch_context=None,
-                  reviewers=None, recovery_file=None, manager_state=None, retained=None,
-                  task_staffing=None, handover=None, project_record=None, manager_answer=None,
-                  follow_up_goal=None, migrate_recovered_manager=False, worker_recovery=False, task_deadline_at=None,
-                  review_author_models=None, review_scope='delta', initializing=False, disposable_scratch=False,
-                  disposable_scratch_root=None, time_budget=None, **_legacy):
+def run_owned(order: Path, evidence_dir: Path, executable: Path, **kwargs):
     """Execute the three-part task, then judge the frozen commit twice."""
+    return _execute_with_config(GoalRunConfig.from_kwargs(order, evidence_dir, executable, **kwargs))
+
+
+def _execute_with_config(cfg: GoalRunConfig):
     from . import foundry_goal as owner
-    from .foundry_goal import (
-        STOP_OUTCOMES, GoalBlocked, Path, _amendment, _candidate,
-        _fact, _finish_review, _git, _json_bytes, _record_usage,
-        _review_focus, _review_range, _session_from_log, _task_identity,
-        _write, amendment_prompt, artifacts, compute_for_kind, freeze_roles,
-        goal_continuation, goal_usage, incomplete, json, resolve_executable,
-        resolve_goal_compute, review_assignments, stop_cause, sys,
-        team_kwargs, uuid,
-    )
-    from . import _foundry_dispatch as dispatch
-    from ._project_execution import from_record, AdmissionRefused
-    from ._foundry_goal_transitions import reserved_review_models
+    _amendment = owner._amendment
+    _candidate = owner._candidate
+    _fact = owner._fact
+    _finish_review = owner._finish_review
+    _git = owner._git
+    _json_bytes = owner._json_bytes
+    _record_usage = owner._record_usage
+    _review_focus = owner._review_focus
+    _review_range = owner._review_range
+    _session_from_log = owner._session_from_log
+    _write = owner._write
+    _write_manifest = owner._write_manifest
+    amendment_prompt = owner.amendment_prompt
+    artifacts = owner.artifacts
+    incomplete = owner.incomplete
+    resolve_executable = owner.resolve_executable
+
+    target_worktree = cfg.target_worktree
+    backend = cfg.backend
+    analyst_model, analyst_effort = cfg.analyst_model, cfg.analyst_effort
+    coding_model, coding_effort = cfg.coding_model, cfg.coding_effort
+    role_compute = cfg.role_compute
+    coding_launcher = cfg.coding_launcher
+    app_server_policy = cfg.app_server_policy
+    predispatch_receipt = cfg.predispatch_receipt
+    review_range = cfg.review_range
+    amend_from, coding_session, amend_prompt = cfg.amend_from, cfg.coding_session, cfg.amend_prompt
+    compute_assignment, native_team = cfg.compute_assignment, cfg.native_team
+    continuation, execution_decision = cfg.continuation, cfg.execution_decision
+    launch_context = cfg.launch_context
+    recovery_file, manager_state, retained = cfg.recovery_file, cfg.manager_state, cfg.retained
+    task_staffing, handover, project_record = cfg.task_staffing, cfg.handover, cfg.project_record
+    manager_answer, follow_up_goal = cfg.manager_answer, cfg.follow_up_goal
+    migrate_recovered_manager = cfg.migrate_recovered_manager
+    worker_recovery = cfg.worker_recovery
+    task_deadline_at = cfg.task_deadline_at
+    review_author_models = cfg.review_author_models
+    review_scope = cfg.review_scope
+    initializing = cfg.initializing
+    disposable_scratch = cfg.disposable_scratch
+    disposable_scratch_root = cfg.disposable_scratch_root
+    time_budget = cfg.time_budget
+
     project = from_record(project_record) if project_record is not None else None
     adapter = dispatch._project_adapter(project)
     plan_prompt = adapter.execution_plan_prompt
-    order = Path(order).resolve(strict=True)
-    evidence_dir = Path(evidence_dir).resolve()
-    executable = Path(executable).resolve(strict=True)
-    reviewers = review_assignments(reviewers)
+    order = Path(cfg.order).resolve(strict=True)
+    evidence_dir = Path(cfg.evidence_dir).resolve()
+    executable = Path(cfg.executable).resolve(strict=True)
+    reviewers = review_assignments(cfg.reviewers)
     if reviewers is not None:
         reviewers = [{**row, "executable": str(Path(row["executable"]).resolve(strict=True)
                        if row.get("executable") else resolve_executable(row["backend"]))} for row in reviewers]
     tag = _task_identity.normalized_line(order)
-    if review_scope not in ('delta', 'full'):
-        raise ValueError('review_scope must be delta or full')
-    if (not continuation and retained is None and bool(amend_from) != bool(coding_session)) or (amend_from and review_range is not None):
-        raise ValueError("amend-from and coding-session belong together in goal mode")
+    cfg.validate_mode_and_pairing()
     amendment, recovery = None, None
     if review_range is None:
         authority = project if project else adapter.goal_authority()
@@ -93,8 +141,7 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
         base, candidate = _review_range(tree, *review_range)
     if project is not None and tree != project.workspace.resolve():
         raise ValueError("goal workspace differs from project descriptor")
-    if backend not in {"codex", "claude"} or coding_launcher not in {"exec", "app-server", "claude", "agy"}:
-        raise ValueError("unknown Foundry backend or coding transport")
+    cfg.validate_transports()
 
     coding_backend = backend_for_launcher(coding_launcher)
     if (coding_backend == "agy" and review_range is None and retained is None
@@ -114,22 +161,12 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
             order, tree, evidence_dir, predispatch_receipt,
             ((task_staffing or {}).get("admission") or {}).get("provider", "claude") if coding_backend == "agy" else coding_backend)
         if not admitted:
-            result = {"status": "admission_blocked", "predispatch": _fact(receipt_path)}
+            result = GoalOutcome.admission_blocked(_fact(receipt_path)).to_dict()
             _write(evidence_dir / "outcome.json", result)
             return result
     run_id = retained['run_id'] if retained is not None else uuid.uuid4().hex
-    manifest = {"schema_version": 1, "run_id": run_id, "order": _fact(order),
-                "predispatch": _fact(receipt_path) if receipt_path else None, "worktree": str(tree),
-                "base_commit": base, "review_scope": review_scope, "tag": tag, "runtime_provenance": observe(adapter=adapter),
-                "dispatch_evidence_root": str(adapter.evidence(tag)),
-                **({"coding_launcher": coding_launcher} if review_range is None else {}),
-                "requested_compute": {
-                    "coding": ({"backend": coding_backend, **coding_compute} if coding_compute else None)
-                              if review_range is None else None,
-                    "review": {"backend": backend, **compute_for_kind(
-                        freeze_roles(role_policy), "review", analyst_compute)},
-                    "scope": "requested settings; omitted model/effort inherit native defaults"}}
     from . import _goal_scratch
+    registered_scratch = None
     if (retained is None and review_range is None and
             (disposable_scratch or (launch_context or {}).get('worker_environment'))):
         # A new child goal owns fresh scratch even if its parent's was reclaimed.
@@ -137,38 +174,23 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
         scratch_base = disposable_scratch_root or (launch_context or {}).get('disposable_scratch_root')
         if scratch_base is not None:
             scratch_base = str(Path(scratch_base).resolve())
-        worker_environment = _goal_scratch.register(evidence_dir, manifest, base=scratch_base)
+        scratch_holder = {'run_id': run_id}
+        worker_environment = _goal_scratch.register(evidence_dir, scratch_holder, base=scratch_base)
+        registered_scratch = scratch_holder['disposable_scratch']
         from ._launch_context import capture
         launch_context = {**(launch_context or capture(tree,
             root_role=(native_team or {}).get('lead_role', 'executor'), backend=coding_backend,
             coding_model=(coding_compute or {}).get('model'), resume_session=coding_session)), 'worker_environment': worker_environment,
             **({'disposable_scratch_root': scratch_base} if scratch_base is not None else {})}
     from ._followup import origin, announce
-    manifest['originating_session'] = origin()
-    if task_deadline_at is not None:
-        manifest['task_deadline_at'] = task_deadline_at
-    if time_budget is not None:
-        manifest['time_budget'] = time_budget
-    if follow_up_goal is not None:
-        manifest['follow_up_goal'] = str(Path(follow_up_goal).resolve())
-    if project_record is not None:
-        manifest["project_record"] = project_record
-    if compute_assignment is not None:
-        manifest["compute_assignment"] = compute_assignment
-    if task_staffing is not None:
-        manifest["task_staffing"] = task_staffing
-    if handover is not None:
-        manifest["handover"] = handover
-    if reviewers is not None:
-        manifest["reviewers"] = reviewers
-        manifest["requested_compute"]["review"] = None
-        manifest["requested_compute"]["reviews"] = reviewers
-    if native_team is not None:
-        manifest["native_team"] = native_team
-    if launch_context is not None:
-        manifest["launch_context"] = launch_context
-    if execution_decision is not None:
-        manifest["execution_decision"] = execution_decision
+    requested_compute = {
+        "coding": ({"backend": coding_backend, **coding_compute} if coding_compute else None)
+                  if review_range is None else None,
+        "review": None if reviewers is not None else {"backend": backend, **compute_for_kind(
+            freeze_roles(role_policy), "review", analyst_compute)},
+        "scope": "requested settings; omitted model/effort inherit native defaults",
+        **({"reviews": reviewers} if reviewers is not None else {}),
+    }
     if manager_state is not None:
         if (launch_context or {}).get('worker_environment'):
             manager_state = {**manager_state, 'worker_environment': launch_context['worker_environment']}
@@ -176,48 +198,77 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
             manager_state = {**manager_state, 'task_deadline_at': task_deadline_at}
         if time_budget is not None:
             manager_state = {**manager_state, 'time_budget': time_budget}
-        manifest['manager_state'] = manager_state
-    execution_options = {
-        'review_scope': review_scope,
-        **({'time_budget': time_budget} if time_budget is not None else {}),
-        **({'task_deadline_at': task_deadline_at} if task_deadline_at is not None else {}),
-        **({'amend_from': str(amend_from)} if amend_from is not None else {}),
-        **({'amend_prompt': amend_prompt} if amend_prompt is not None else {}),
-        'backend': backend, 'analyst_model': analyst_model, 'analyst_effort': analyst_effort,
-        **({'reviewers': reviewers} if reviewers is not None else {}),
-        'coding_model': coding_model, 'coding_effort': coding_effort, 'role_compute': role_policy,
-        'coding_launcher': coding_launcher, 'app_server_policy': app_server_policy,
-        'compute_assignment': compute_assignment, 'native_team': native_team,
-        **({'handover': handover} if handover is not None else {}),
-        **({'launch_context': launch_context} if launch_context is not None else {}),
-        **({'migrate_recovered_manager': True} if migrate_recovered_manager else {}),
-        **({'project_record': project_record} if project_record is not None else {})}
-    if manager_state is not None:
-        manifest['manager_phase'] = 'assignment_pending'
-        manifest['manager_start'] = {'executable': str(executable), 'coding_session': coding_session,
-            'options': {**execution_options, **({'recovery_file': str(recovery_file)} if recovery_file else {})}}
-    if review_range is not None:
-        manifest["candidate_commit"] = candidate
-    if amendment is not None:
-        manifest["amendment"] = amendment
-    if recovery_file is not None:
-        manifest['execution_recovery'] = _fact(recovery_file)
-    if continuation is not None:
-        manifest["continuation"] = continuation
-        manifest['continuation_start'] = {
-            'executable': str(executable),
-            'options': {**execution_options, 'execution_decision': execution_decision,
-                        'handover': handover}}
-    manifest["delivery_context"] = goal_usage.delivery_context(
+    execution_options = cfg.build_execution_options(
+        role_policy=role_policy,
+        reviewers=reviewers,
+        launch_context=launch_context,
+        handover=handover,
+        migrate_recovered_manager=migrate_recovered_manager,
+    )
+    order_fact = _fact(order)
+    delivery_ctx = goal_usage.delivery_context(
         "review-only" if review_range is not None else "amendment" if amendment else "goal",
-        order=manifest["order"], run_id=run_id, amendment=amendment,
-        requested_compute=manifest["requested_compute"])
+        order=order_fact, run_id=run_id, amendment=amendment,
+        requested_compute=requested_compute,
+    )
     if continuation is not None:
-        manifest["delivery_context"].update(mode="continuation", continues=continuation["prior_record"])
+        delivery_ctx.update(mode="continuation", continues=continuation["prior_record"])
     if retained is not None:
-        manifest = dict(retained['manifest'])
+        manifest_model = GoalManifest.from_dict(retained['manifest'])
         if recovery_file is not None:
-            manifest['execution_recovery'] = _fact(recovery_file)
+            manifest_model.execution_recovery = _fact(recovery_file)
+        manifest = manifest_model.to_dict()
+    else:
+        manifest = GoalManifest.create_initial(
+            run_id=run_id,
+            order_fact=order_fact,
+            predispatch_fact=_fact(receipt_path) if receipt_path else None,
+            worktree=str(tree),
+            base_commit=base,
+            review_scope=review_scope,
+            tag=tag,
+            runtime_provenance=observe(adapter=adapter),
+            dispatch_evidence_root=str(adapter.evidence(tag)),
+            coding_launcher=coding_launcher if review_range is None else None,
+            requested_compute=requested_compute,
+            disposable_scratch=registered_scratch,
+            originating_session=origin(),
+            task_deadline_at=task_deadline_at,
+            time_budget=time_budget,
+            follow_up_goal=str(Path(follow_up_goal).resolve()) if follow_up_goal is not None else None,
+            project_record=project_record,
+            compute_assignment=compute_assignment,
+            task_staffing=task_staffing,
+            handover=handover,
+            reviewers=reviewers,
+            native_team=native_team,
+            launch_context=launch_context,
+            execution_decision=execution_decision,
+            manager_state=manager_state,
+            manager_phase='assignment_pending' if manager_state is not None else None,
+            manager_start=(
+                {
+                    'executable': str(executable),
+                    'coding_session': coding_session,
+                    'options': {**execution_options, **({'recovery_file': str(recovery_file)} if recovery_file else {})},
+                }
+                if manager_state is not None
+                else None
+            ),
+            candidate_commit=candidate if review_range is not None else None,
+            amendment=amendment,
+            execution_recovery=_fact(recovery_file) if recovery_file is not None else None,
+            continuation=continuation,
+            continuation_start=(
+                {
+                    'executable': str(executable),
+                    'options': {**execution_options, 'execution_decision': execution_decision, 'handover': handover},
+                }
+                if continuation is not None
+                else None
+            ),
+            delivery_context=delivery_ctx,
+        ).to_dict()
         if manifest.get('predispatch'):
             goal_usage._reference(manifest['predispatch'])
             receipt_path = Path(manifest['predispatch']['path'])
@@ -259,16 +310,18 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
         if coding_backend != "agy":
             manifest['manager_packet'].pop('agy_command_guidance', None)
         if previous.get('coding_checkpoint'):
-            continued_coding = {**json.loads(goal_usage._reference(previous['coding_checkpoint'])),
-                'run_id': run_id, 'order': manifest['order'], 'options': {**execution_options, 'manager_state': manager_state,
-                                             'execution_decision': execution_decision}}
-            _write(evidence_dir / 'coding-checkpoint.json', continued_coding)
-            manifest['coding_checkpoint'] = _fact(evidence_dir / 'coding-checkpoint.json')
-            manifest['manager_phase'] = 'feedback_pending'
+            continued_coding = CodingCheckpoint.from_dict({
+                **json.loads(goal_usage._reference(previous['coding_checkpoint'])),
+                'run_id': run_id,
+                'order': manifest['order'],
+                'options': {**execution_options, 'manager_state': manager_state, 'execution_decision': execution_decision},
+            }).to_dict()
+            owner._publish_coding_checkpoint(evidence_dir, manifest, continued_coding, publish=False)
+            transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
     project_plan_prompt = plan_prompt
     def plan_prompt(body, decision):
         return _goal_scratch.prompt(project_plan_prompt(body, decision), manifest)
-    _write(evidence_dir / "manifest.json", manifest)
+    _write_manifest(evidence_dir, manifest)
     if retained is not None or follow_up_goal is None:
         announce(evidence_dir, manifest)
 
@@ -361,7 +414,8 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                     migrated_manager = True
             guidance, manager_state, usage, manager_packet = response
             manifest.update(manager_state=manager_state, manager_packet=manager_packet,
-                live_manager_decision=guidance, manager_phase='dispatch_pending')
+                live_manager_decision=guidance)
+            transition_manager_phase(manifest, ManagerPhase.DISPATCH_PENDING)
             manifest['coordination_models'] = list(dict.fromkeys(m for m in [*manifest.get('coordination_models', []), manager_state.get('model')] if m))
             manifest['coordination'] = {**manifest.get('coordination', {}), 'status': _foundry_manager.coordination_status(manager_state),
                 'last_decision': guidance['evidence'], 'during_worker_turn': True}
@@ -431,9 +485,9 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
     def repeated_work_question(question, source):
         nonlocal phase
         phase = 'coding'
-        manifest['manager_phase'] = 'awaiting_input'
+        transition_manager_phase(manifest, ManagerPhase.AWAITING_INPUT)
         manifest['assignment_refusal_question'] = {'question': question, 'source': source}
-        _write(evidence_dir / 'manifest.json', manifest)
+        _write_manifest(evidence_dir, manifest)
         raise GoalBlocked(question, 'awaiting_input')
 
     # An explicit answer starts a new attempt; prior observations remain in the
@@ -471,8 +525,9 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                 'review_refusal': {'reason': str(exc), 'workspace': exc.workspace,
                     'instruction': ('Delegate the remaining ordered work, including intermediate independent review through the existing worker; retain its evidence and continue toward the whole-goal handback.' if unfinished else
                         'Review requires a committed, clean candidate. Resolve the project handoff/commit prerequisites through the worker, or request an operator decision; then route again.')}}
-            manifest.update(manager_packet=manager_packet, manager_phase='feedback_pending')
-            _write(evidence_dir / 'manifest.json', manifest)
+            manifest['manager_packet'] = manager_packet
+            transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
+            _write_manifest(evidence_dir, manifest)
             return None
 
     try:
@@ -484,15 +539,16 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                 if question:
                     if manager_answer is not None:
                         execution_decision = {**(execution_decision or {}), 'operator_answer': manager_answer}
-                    manifest['manager_phase'] = 'expert_pending'
-                    _write(evidence_dir / 'manifest.json', manifest)
                     answer = (execution_decision or {}).get('expert_consultation')
                     if not answer or answer.get('question') != question:
+                        transition_manager_phase(manifest, ManagerPhase.EXPERT_PENDING)
+                        _write_manifest(evidence_dir, manifest)
                         answer = experts.consult(_foundry_manager._turn, manifest['expert_state'], tree,
                                                  question, manifest['expert_packet']['prior_review'])
                     execution_decision = {**(execution_decision or {}), 'expert_consultation': answer}
-                    manifest.update(execution_decision=execution_decision, manager_phase='delegation_ready')
-                    _write(evidence_dir / 'manifest.json', manifest)
+                    manifest['execution_decision'] = execution_decision
+                    transition_manager_phase(manifest, ManagerPhase.DELEGATION_READY)
+                    _write_manifest(evidence_dir, manifest)
             manager_repeat = False
             manager_packet = {"stage": "assign", "run_id": run_id, "order": manifest["order"],
                 'tier_escalation': (execution_decision or {}).get('tier_escalation'),
@@ -587,9 +643,9 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                     except BaseException as exc:
                         if getattr(exc, 'manager_packet', None) is not None:
                             manifest['manager_packet'] = exc.manager_packet
-                            if manifest.get('manager_phase') == 'delegation_ready':
-                                manifest['manager_phase'] = 'feedback_pending'
-                            _write(evidence_dir / 'manifest.json', manifest)
+                            if manifest.get('manager_phase') == ManagerPhase.DELEGATION_READY:
+                                transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
+                            _write_manifest(evidence_dir, manifest)
                         if getattr(exc, 'manager_usage', None) is not None:
                             _write(evidence_dir / 'manager-usage.json', exc.manager_usage)
                         elif getattr(exc, 'analyst', None) is not None:
@@ -621,11 +677,10 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                             manifest['coordination'] = {**manifest.get('coordination', {}),
                                 'status': _foundry_manager.coordination_status(manager_state),
                                 'last_decision': guidance['evidence']}
-                        manifest.update(manager_state=manager_state, manager_packet=manager_packet, execution_decision=execution_decision,
-                                        manager_phase='feedback_pending' if late_update else {'review': 'review_pending', 'deliver_artifacts': 'artifacts_pending',
-                                                       'await_input': 'awaiting_input'}.get(guidance['action'], 'delegation_ready'))
+                        manifest.update(manager_state=manager_state, manager_packet=manager_packet, execution_decision=execution_decision)
+                        transition_manager_phase(manifest, phase_for_manager_action(guidance['action'], late_update=bool(late_update)))
                         _write(evidence_dir / 'manager-usage.json', manager_usage)
-                        _write(evidence_dir / 'manifest.json', manifest)
+                        _write_manifest(evidence_dir, manifest)
                         if late_update:
                             continue
                         if guidance['action'] == 'await_input':
@@ -701,10 +756,10 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                     policy['launch_context'] = launch_context
                 resume_policy = {**policy, **({'execution_decision': {'manager': assignment}} if assignment else {})}
                 if manager_state is not None or manifest.get('expert_state'):
-                    manifest['manager_phase'] = 'dispatch_pending'
+                    transition_manager_phase(manifest, ManagerPhase.DISPATCH_PENDING)
                     manifest['dispatch_assignment'] = (assignment or {}).get('evidence')
                     manifest.pop('live_manager_decision', None)
-                    _write(evidence_dir / 'manifest.json', manifest)
+                    _write_manifest(evidence_dir, manifest)
                 from ._goal_intervention import live_scope
                 try:
                     with live_scope(live_decision if (manager_state or {}).get('live_coordination') == 1 else None,
@@ -771,16 +826,17 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                     retain_events(manifest, [event])
                     manager_packet = carry_events(manifest, {**manager_packet, 'stage': 'worker_returned',
                         'admission_refused': event, 'worker_started': False})
-                    manifest.update(manager_packet=manager_packet, manager_phase='feedback_pending')
+                    manifest['manager_packet'] = manager_packet
+                    transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
                     if repeated:
                         question = ('Manager repeated an identical refused assignment or the same objection without new evidence. Commander ruling required. '
                                     + event['judgement'])
-                        manifest['manager_phase'] = 'awaiting_input'
+                        transition_manager_phase(manifest, ManagerPhase.AWAITING_INPUT)
                         manifest['assignment_refusal_question'] = {'question': question,
                             'source': 'repeated_admission_refusal', 'receipt': event['receipt']}
-                        _write(evidence_dir / 'manifest.json', manifest)
+                        _write_manifest(evidence_dir, manifest)
                         raise GoalBlocked(question, 'awaiting_input')
-                    _write(evidence_dir / 'manifest.json', manifest)
+                    _write_manifest(evidence_dir, manifest)
                     continue
                 rc, log, output = result
                 if rc:
@@ -804,18 +860,27 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                 terminal = json.loads(terminal_path.read_bytes()) if terminal_path.exists() else {}
                 # A returned dispatch is a continuation point, not acceptance. The
                 # dispatcher still owns session identity, admission and execution.
-                checkpoint = {"schema_version": 1, "run_id": run_id, "order": manifest["order"],
-                    "worktree": str(tree), "base_commit": base, "coding_session": coding_session,
-                    "returncode": rc, "expiration_cause": stop_cause(terminal),
-                    "evidence": coding_evidence + ([_fact(terminal_path)] if terminal else []),
-                    "executable": str(executable), "options": {
-                        **execution_options,
-                        "execution_decision": execution_decision,
-                    **({"manager_state": manager_state} if manager_state is not None else {})}}
+                checkpoint_options = {
+                    **execution_options,
+                    "execution_decision": execution_decision,
+                    **({"manager_state": manager_state} if manager_state is not None else {}),
+                }
                 if rc == 0:
-                    checkpoint['options'].pop('migrate_recovered_manager', None)
+                    checkpoint_options.pop('migrate_recovered_manager', None)
+                checkpoint = CodingCheckpoint.create(
+                    run_id=run_id,
+                    order=manifest["order"],
+                    worktree=str(tree),
+                    base_commit=base,
+                    coding_session=coding_session,
+                    returncode=rc,
+                    expiration_cause=stop_cause(terminal),
+                    evidence=coding_evidence + ([_fact(terminal_path)] if terminal else []),
+                    executable=str(executable),
+                    options=checkpoint_options,
+                    coding_usage=coding if manager_state is not None else None,
+                ).to_dict()
                 if manager_state is not None:
-                    checkpoint['coding_usage'] = coding
                     manager_packet = {"stage": "worker_returned", "coding_session": coding_session,
                         "worker_evidence": turn_evidence, "returncode": rc,
                         "observed_head": _git(tree, 'rev-parse', 'HEAD').decode().strip(), "run_id": run_id}
@@ -841,7 +906,8 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
                             manager_packet['member_tier_decisions'] = [{**decision,
                                 'decision_id': hashlib.sha256(json.dumps(decision, sort_keys=True).encode()).hexdigest()[:16],
                                 'status': 'manager_answer_required'} for decision in member_decisions]
-                    manifest.update(manager_phase='feedback_pending', manager_packet=manager_packet)
+                    manifest['manager_packet'] = manager_packet
+                    transition_manager_phase(manifest, ManagerPhase.FEEDBACK_PENDING)
                     execution_decision = apply_live_readiness(manifest, checkpoint) or execution_decision
                     if manager_answer is not None:
                         manager_packet['operator_answer'] = manager_answer
@@ -961,48 +1027,55 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
             context['review_field_reads'] = True
             context['review_field_reader'] = 1
 
-        checkpoint = {"schema_version": 1, "context_delivery": "reference-v1", "review_read_policy": 1,
-                      "run_id": run_id, "order": manifest["order"],
-                      **({'task_deadline_at': task_deadline_at} if task_deadline_at is not None else {}),
-                      "worktree": str(tree), "context": context,
-                      "coding": {"returncode": rc, "evidence": coding_evidence},
-                      "coding_usage": coding, "coding_session": coding_session,
-                      "delivery_context": manifest["delivery_context"],
-                      "analyst": {"executable": str(executable), "backend": backend,
-                                  "role_compute": role_policy, **(analyst_compute or {})}}
+        implementation_evidence = None
+        review_selection_gap = None
+        model_independence = None
         if (compute_assignment or {}).get('profile_version', 0) >= 5:
             from ._compute_selection import execution_evidence
             from ._foundry_goal_transitions import select_reviewers
-            checkpoint['implementation_evidence'] = execution_evidence(coding)
-            if not checkpoint['implementation_evidence']['review_exclusion_models'] and (coding_compute or {}).get('model'):
-                checkpoint['implementation_evidence']['review_exclusion_models'] = [coding_compute['model']]
-                checkpoint['implementation_evidence']['review_exclusion_basis'] = 'recorded coding assignment fallback; editing authorship unverified'
-            checkpoint['implementation_evidence']['review_exclusion_models'] = list(dict.fromkeys([
+            implementation_evidence = execution_evidence(coding)
+            if not implementation_evidence['review_exclusion_models'] and (coding_compute or {}).get('model'):
+                implementation_evidence['review_exclusion_models'] = [coding_compute['model']]
+                implementation_evidence['review_exclusion_basis'] = 'recorded coding assignment fallback; editing authorship unverified'
+            implementation_evidence['review_exclusion_models'] = list(dict.fromkeys([
                 *((previous_review or {}).get('review_exclusion_models') or []),
-                *checkpoint['implementation_evidence'].get('review_exclusion_models', checkpoint['implementation_evidence']['implementation_models']),
+                *implementation_evidence.get('review_exclusion_models', implementation_evidence['implementation_models']),
                 *(manifest.get('coordination_models', [])
                   if (compute_assignment or {}).get('profile_version', 0) < 6 else [])]))
             current_reviews = reviewers or [{'backend': backend, **(analyst_compute or {})}] * 2
             try:
                 reviewers = select_reviewers(current_reviews,
-                    checkpoint['implementation_evidence'].get('review_exclusion_models', checkpoint['implementation_evidence']['implementation_models']),
+                    implementation_evidence.get('review_exclusion_models', implementation_evidence['implementation_models']),
                     manifest, compute_assignment, resolve=resolve_executable)
             except ValueError as exc:
                 reviewers = current_reviews
-                checkpoint['review_selection_gap'] = str(exc)
+                review_selection_gap = str(exc)
             reviewers = [{**r, 'executable': r.get('executable') or str(executable)} for r in reviewers]
-            checkpoint['model_independence'] = ('observed_coding_participants_excluded' if
-                checkpoint['implementation_evidence']['coding_participant_models'] else 'observed_editing_participants_excluded' if
-                checkpoint['implementation_evidence']['implementation_models'] else
-                'recorded_coding_assignment_excluded' if checkpoint['implementation_evidence'].get('review_exclusion_models') else 'unverified_missing_participant_evidence')
+            model_independence = ('observed_coding_participants_excluded' if
+                implementation_evidence['coding_participant_models'] else 'observed_editing_participants_excluded' if
+                implementation_evidence['implementation_models'] else
+                'recorded_coding_assignment_excluded' if implementation_evidence.get('review_exclusion_models') else 'unverified_missing_participant_evidence')
             manifest['reviewers'] = reviewers
             manifest['requested_compute']['reviews'] = reviewers
-        if reviewers is not None:
-            checkpoint["reviewers"] = reviewers
-        if compute_assignment is not None:
-            checkpoint["compute_assignment"] = compute_assignment
-        if native_team is not None:
-            checkpoint["native_team"] = native_team
+        checkpoint = ReviewCheckpoint.create(
+            run_id=run_id,
+            order=manifest["order"],
+            task_deadline_at=task_deadline_at,
+            worktree=str(tree),
+            context=context,
+            coding={"returncode": rc, "evidence": coding_evidence},
+            coding_usage=coding,
+            coding_session=coding_session,
+            delivery_context=manifest["delivery_context"],
+            analyst={"executable": str(executable), "backend": backend,
+                     "role_compute": role_policy, **(analyst_compute or {})},
+            implementation_evidence=implementation_evidence,
+            review_selection_gap=review_selection_gap,
+            model_independence=model_independence,
+            reviewers=reviewers,
+            compute_assignment=compute_assignment,
+            native_team=native_team,
+        ).to_dict()
         checkpoint_path = evidence_dir / "review-checkpoint.json"
         _write(checkpoint_path, checkpoint)
         manifest["review_checkpoint"] = _fact(checkpoint_path)
@@ -1024,12 +1097,12 @@ def run_owned(order: Path, evidence_dir: Path, executable: Path, *, target_workt
         if getattr(exc, 'dispatch_package', None) and manifest.get('manager_phase') == 'dispatch_pending':
             manifest['pending_dispatch'] = _fact(exc.dispatch_package)
             _write(evidence_dir / 'manifest.json', manifest)
-        elif ((manager_state is not None or manifest.get('expert_state')) and manifest.get('manager_phase') == 'dispatch_pending'
+        elif ((manager_state is not None or manifest.get('expert_state')) and manifest.get('manager_phase') == ManagerPhase.DISPATCH_PENDING
                 and isinstance(getattr(exc, 'dispatch_stop', None), DispatchNotStarted)):
             # The dispatcher owns proof that no worker turn started. Preserve
             # the same decision for an explicit retry after resolving its refusal.
-            manifest['manager_phase'] = 'delegation_ready'
-            _write(evidence_dir / 'manifest.json', manifest)
+            transition_manager_phase(manifest, ManagerPhase.DELEGATION_READY)
+            _write_manifest(evidence_dir, manifest)
         raise
     finally:
         if phase != "review":

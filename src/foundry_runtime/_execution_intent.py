@@ -106,14 +106,16 @@ def _verify_evidence(evidence, cleanup=None, *, terminal=False):
 
 
 def _verify_session_terminal(record, evidence, returncode):
-    if record["launcher"] == "agy":
-        from ._dispatch_agy import verify_terminal
-    else:
-        from ._dispatch_claude import verify_terminal
+    from .transports.protocol import verify_transport_terminal
     try:
         proof = json.loads(Path(evidence['terminal']['path']).read_bytes())
-        verify_terminal(proof, session=record['session_id'], returncode=returncode,
-                        attempt_id=record['attempt_id'])
+        verify_transport_terminal(
+            record["launcher"],
+            proof,
+            session=record['session_id'],
+            returncode=returncode,
+            attempt_id=record['attempt_id'],
+        )
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise IntentConflict('invalid ' + record["launcher"].capitalize() + ' terminal evidence: ' + str(error)) from error
 

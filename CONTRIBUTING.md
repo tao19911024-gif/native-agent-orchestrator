@@ -38,14 +38,13 @@ the affected contracts, examples, and operator documentation with the change.
 
 ## Run installed-package checks
 
-Run the offline checks from the repository root after installation:
+Run the focused installed-package checks or the full offline suite (`-m "not native_client"` excludes probes requiring locally installed `codex` or `claude` binaries) from the repository root after installation:
 
 ```powershell
 $PreviousCatalogue = $env:PDCL_MODEL_CATALOGUE
 try {
     $env:PDCL_MODEL_CATALOGUE = 'snapshot'
-  & $RuntimePython -m pytest tests/test_installed_runtime.py tests/test_project_launch.py `
-    tests/test_release_retention.py tests/test_release_selection.py
+  & $RuntimePython -m pytest tests -m "not native_client"
 } finally {
     $env:PDCL_MODEL_CATALOGUE = $PreviousCatalogue
 }

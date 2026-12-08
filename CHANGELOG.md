@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0a135 — 2026-12-08
+
+- Organize runtime internals into five acyclic subpackages (`custody`, `staffing`, `transports`, `goal`, `observation`) with stdlib typed record schemas (`goal.contracts`), an explicit manager/goal transition state machine (`goal.state_machine`), crash-atomic turn handle publication, and zero third-party Python runtime dependencies.
+- Add ergonomic CLI subcommands (`foundry run`, `recover`, `amend`, `review`, `analyze`, `status`, `usage`, `cancel`, `board`, `doctor`) while preserving full backward compatibility with legacy `--flag` invocations, plus `--dry-run` read-only preflight inspection.
+- Provide multi-worktree station aggregation (`foundry board`) and station environment diagnostics (`foundry doctor`), and enable full offline pytest auto-discovery (`pytest tests -m "not native_client"`).
+
 ## 0.1.0a134 — 2026-12-06
 
 - The first review covers the complete candidate. Correction rounds review changes since the previous independently reviewed candidate, outstanding findings and operator rulings. Use `--review-scope full` to retain full review throughout a goal.

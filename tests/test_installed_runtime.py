@@ -72,7 +72,9 @@ def external(tmp_path, monkeypatch):
     value["execution"] = {"owner": "foundry", "preflight_argv": []}
     config.write_text(json.dumps(value))
     order = tmp_path / "TASK1_fixture.md"; order.write_text("Implement the fixture deliverable.")
+    from foundry_runtime import _codex_command
     monkeypatch.setattr(dispatch, "_codex", lambda: sys.executable)
+    monkeypatch.setattr(_codex_command, "resolve_codex", lambda: sys.executable)
     launches = []
     def argv(*args, **kwargs):
         out = Path(args[args.index("-o") + 1]); launches.append(1)

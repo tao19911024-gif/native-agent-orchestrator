@@ -8,19 +8,18 @@ is bundled in this source repository.
 
 ## Declared Python dependencies
 
+`foundry-runtime` declares zero third-party runtime Python dependencies (pure Python standard library). Build and test dependencies are installed only when building distributions or selecting `[test]`:
+
 | Dependency | Declared version | License identified in installed package metadata |
 | --- | --- | --- |
-| langgraph | 1.2.11 | MIT |
-| langgraph-checkpoint-sqlite | 3.1.1 | MIT |
 | pytest, optional test extra | 9.1.1 | MIT |
 | setuptools, build requirement | 77 or newer | MIT |
 
-Transitive packages retain their upstream licenses. The inspected development
-environment also includes BSD, Apache-2.0, PSF-2.0 and MPL-2.0 components, including
-certifi and components of orjson. These dependencies are installed independently;
-their licenses and notices remain in their distributions. A future bundled
-binary distribution would need its own complete license and source-obligation
-review rather than relying on this source-only publication.
+Transitive development/test packages retain their upstream licenses. These
+dependencies are installed independently; their licenses and notices remain in
+their distributions. A future bundled binary distribution would need its own
+complete license and source-obligation review rather than relying on this
+source-only publication.
 
 ## External tools
 

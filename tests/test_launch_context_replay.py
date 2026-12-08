@@ -86,6 +86,17 @@ def test_reviewers_reuse_prepared_launch_without_preparation(tmp_path, monkeypat
         assert "--mcp-config" in record["argv"]
 
 
+def _has_codex() -> bool:
+    from foundry_runtime import _codex_command as codex
+    try:
+        codex.resolve_codex()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+@pytest.mark.native_client
+@pytest.mark.skipif(not _has_codex(), reason="installed local Codex CLI required")
 @pytest.mark.parametrize("global_entry", [False, True])
 @pytest.mark.parametrize("available", [False, True])
 def test_native_config_read_enabled_and_independent_of_global(tmp_path, monkeypatch, global_entry, available):

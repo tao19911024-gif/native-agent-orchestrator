@@ -74,7 +74,8 @@ def manager(owner, folder, manifest, *, provider, migrate, answer, source_locked
             raise ValueError('quota transfer requires the current Claude manager refusal receipt')
     if not live:
         owner._manager_checkpoint(folder, manifest, allow_failed=bool(answer))
-    if state is None or manifest.get('manager_phase') not in ({'dispatch_pending'} if live else {'assignment_pending', 'feedback_pending', 'delegation_ready'}):
+    from .goal.state_machine import COORDINATOR_TURN_PHASES, ManagerPhase, transition_manager_phase
+    if state is None or manifest.get('manager_phase') not in ({ManagerPhase.DISPATCH_PENDING.value} if live else COORDINATOR_TURN_PHASES):
         raise owner.GoalBlocked('manager transfer requires a settled assignment or feedback phase')
     if manifest.get('review_checkpoint') or (folder/'outcome.json').exists():
         raise owner.GoalBlocked('manager decision is already delivered; recover its next phase')
@@ -130,8 +131,11 @@ def manager(owner, folder, manifest, *, provider, migrate, answer, source_locked
         next_state.pop('expert_native_dir', None)
     updated = {**manifest, 'manager_state': next_state,
                'manager_packet': (worker_feedback if worker_feedback is not None else
-                   {key: value for key, value in calls[latest]['envelope']['packet'].items() if key != 'manager_handoff'}),
-               'manager_phase': ('dispatch_pending' if live else 'feedback_pending' if manifest.get('coding_checkpoint') else 'assignment_pending')}
+                   {key: value for key, value in calls[latest]['envelope']['packet'].items() if key != 'manager_handoff'})}
+    transition_manager_phase(
+        updated,
+        ManagerPhase.DISPATCH_PENDING if live else ManagerPhase.FEEDBACK_PENDING if manifest.get('coding_checkpoint') else ManagerPhase.ASSIGNMENT_PENDING,
+    )
     if worker_feedback is not None:
         updated.pop('worker_recovery_migration', None)
     if quota_receipt is not None:

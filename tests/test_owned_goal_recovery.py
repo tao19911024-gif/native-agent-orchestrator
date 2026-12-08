@@ -12,25 +12,7 @@ from test_goal_preflight_recovery import retained_goal, checked_project
 from foundry_runtime import recovery, foundry_goal as goal, _foundry_dispatch as dispatch
 from foundry_runtime._execution_intent import ExecutionIntent
 
-SID = '00000000-0000-0000-0000-000000000001'
-SERVER = '''import sys,json,time
-sid="00000000-0000-0000-0000-000000000001"
-def send(row): print(json.dumps(row),flush=True)
-for line in sys.stdin:
- r=json.loads(line); m=r.get('method'); i=r.get('id')
- if i is None: continue
- result={}
- if m in ('thread/start','thread/resume'): result={'thread':{'id':sid}}
- if m=='model/list': result={'data':[]}
- if m=='turn/start': result={'turn':{'id':'fixture-turn','status':'inProgress'}}
- send({'id':i,'result':result})
- if m=='turn/start':
-  if HANG: time.sleep(60)
-  from pathlib import Path
-  Path('candidate.txt').write_text('worker updated candidate')
-  send({'method':'item/completed','params':{'threadId':sid,'turnId':'fixture-turn','item':{'id':'final','type':'agentMessage','text':'worker complete'}}})
-  send({'method':'turn/completed','params':{'threadId':sid,'turn':{'id':'fixture-turn','status':'completed','items':[],'error':None}}})
-'''
+from _mock_app_server import DEFAULT_SID as SID, LEGACY_SERVER_SCRIPT as SERVER, mock_app_server_argv
 
 
 @pytest.fixture
@@ -47,11 +29,11 @@ from foundry_runtime._project_execution import open_project
 d._codex=lambda:sys.executable
 original=t.run_executor
 def run(*a,**kw):
- def spawn(argv,**opts): return t.OwnedProcess.spawn([sys.executable,'-u','-c',%r],**opts)
+ def spawn(argv,**opts): return t.OwnedProcess.spawn(%r,**opts)
  return original(*a,process_factory=spawn,**kw)
 t.run_executor=run
 d.dispatch_order(Path(sys.argv[2]),project=open_project(sys.argv[1],preflight_input=json.loads(sys.argv[3])),launcher='app-server')
-''' % ('HANG=True\n'+SERVER)
+''' % (mock_app_server_argv(sid=SID, hang=True),)
     log = (tmp_path/'controller.log').open('wb')
     proc = subprocess.Popen([sys.executable,'-u','-c',script,str(scope.path),str(order),json.dumps(scope.preflight_input)],
         stdout=log,stderr=log,creationflags=subprocess.CREATE_NO_WINDOW)
@@ -221,7 +203,7 @@ def test_owned_recovery_returns_real_terminal_to_manager_and_replays_once(interr
     def execute(*a,**kw):
         def spawn(argv,**opts):
             launches.append(1)
-            return real_spawn([sys.executable,'-u','-c','HANG=False\n'+SERVER],**opts)
+            return real_spawn(mock_app_server_argv(sid=SID),**opts)
         return run(*a,process_factory=spawn,**kw)
     monkeypatch.setattr(transport,'run_executor',execute)
     saved={p:p.read_bytes() for p in folder.iterdir()}
@@ -280,11 +262,7 @@ def test_worker_provider_stop_retains_migration_for_answer_continuation(interrup
     def execute(*a,**kw):
         def spawn(argv,**opts):
             launches.append(1)
-            server=SERVER
-            if len(launches)==1:
-                server=server.replace("'status':'completed','items':[],'error':None",
-                    "'status':'failed','items':[],'error':{'message':'fixture quota','codexErrorInfo':'usageLimitExceeded'}")
-            return real_spawn([sys.executable,'-u','-c','HANG=False\n'+server],**opts)
+            return real_spawn(mock_app_server_argv(sid=SID, quota_error=(len(launches)==1)),**opts)
         return run(*a,process_factory=spawn,**kw)
     monkeypatch.setattr(transport,'run_executor',execute)
     result=goal.recover_goal(order,root,answer=ruling.read_text(),recovery_file=output,migrate_runtime=True)
@@ -322,13 +300,10 @@ def test_completed_successor_replays_after_goal_checkpoint_interruption(interrup
     calls,real_spawn=native_manager(case,monkeypatch)
     output=prepare(case,tmp_path)
     launches=[]; run=transport.run_executor
-    server=SERVER.replace("Path('candidate.txt').write_text('worker updated candidate')",
-        "Path('candidate.txt').write_text('worker updated candidate'); import subprocess; "
-        "subprocess.run(['git','add','candidate.txt'],check=True); subprocess.run(['git','commit','-qm','worker result'],check=True)")
     def execute(*a,**kw):
         def spawn(argv,**opts):
             launches.append(1)
-            return real_spawn([sys.executable,'-u','-c','HANG=False\n'+server],**opts)
+            return real_spawn(mock_app_server_argv(sid=SID, commit_candidate=True),**opts)
         return run(*a,process_factory=spawn,**kw)
     monkeypatch.setattr(transport,'run_executor',execute)
     resume=dispatch.resume_order; write=goal._write; proofs={}
@@ -371,7 +346,7 @@ def test_cli_owned_recovery_applies_explicit_resume_preflight(external,tmp_path,
     run=transport.run_executor
     def execute(*a,**kw):
         return run(*a,process_factory=lambda argv,**opts:real_spawn(
-            [sys.executable,'-u','-c','HANG=False\n'+SERVER],**opts),**kw)
+            mock_app_server_argv(sid=SID),**opts),**kw)
     monkeypatch.setattr(transport,'run_executor',execute)
     descriptor=scope.path.read_bytes()
     assert main(['--project-config',str(scope.path),'--order',str(order),
@@ -391,7 +366,7 @@ def test_manager_transfer_write_retains_real_worker_feedback(interrupted,tmp_pat
     def execute(*a,**kw):
         def spawn(argv,**opts):
             launches.append(1)
-            return real_spawn([sys.executable,'-u','-c','HANG=False\n'+SERVER],**opts)
+            return real_spawn(mock_app_server_argv(sid=SID),**opts)
         return run(*a,process_factory=spawn,**kw)
     monkeypatch.setattr(transport,'run_executor',execute)
     write=goal._write; checkpoint_writes=[]

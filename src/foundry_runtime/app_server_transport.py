@@ -16,6 +16,7 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, TextIO
@@ -893,20 +894,25 @@ def send_correction(handle: dict, prompt: str, timeout: float = 10, *, answer_re
 
 def _write_handle(path: Path, handle: dict, *, update=False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    target = path
     if update:
         current = json.loads(path.read_text(encoding='utf-8'))
         if any(current.get(key) != handle.get(key) for key in (
                 'attempt_id', 'root_pid', 'root_creation_time', 'thread_id', 'turn_id')):
             raise ValueError('active handle changed before question publication')
-        target = path.with_suffix('.' + handle['attempt_id'] + '.tmp')
-    with target.open("x", encoding="utf-8") as stream:
-        json.dump(handle, stream, indent=2)
-        stream.write("\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    if update:
-        os.replace(target, path)
+    staging = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with staging.open("w", encoding="utf-8") as stream:
+            json.dump(handle, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if update:
+            os.replace(staging, path)
+        else:
+            # Atomic O_EXCL publication on NTFS/POSIX: `path` never appears as 0-byte partial JSON.
+            os.link(staging, path)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def require_fresh_launch(out: Path, active_path: Path, log: Path) -> None:

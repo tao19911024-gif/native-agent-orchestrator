@@ -6,8 +6,30 @@ environment's absolute interpreter path and `$ProjectConfig` for its descriptor.
 
 ```powershell
 & $RuntimePython -I -m foundry_runtime --help
+& $RuntimePython -I -m foundry_runtime run --help
 & $RuntimePython -I -m foundry_runtime.recovery --help
 ```
+
+## Subcommands and dual-mode compatibility
+
+Foundry supports both focused subcommands (`foundry <subcommand> ...`) and all legacy flat `--flag` invocations (existing wrapper scripts require zero changes):
+
+| Subcommand | Equivalent legacy flags | Purpose |
+| --- | --- | --- |
+| `foundry run` | `--foundry-goal --order ...` | Run a new goal through coding, checks, and dual independent review |
+| `foundry recover` | `--foundry-goal --recover-goal ... --order ...` | Recover review or answer/resume an unfinished goal |
+| `foundry amend` | `--foundry-goal --amend-from ... --order ...` | Continue a completed `BLOCK`/`PASS` review outcome |
+| `foundry review` | `--foundry-review --review-base ... --review-head ...` | Independently review an existing committed Git range |
+| `foundry analyze` | `--foundry-analyze --order ...` | Inspect a target repository and propose structured work packages |
+| `foundry status` | `--foundry-project status ...` / `--hosted-status ...` | Read-only status of a goal, dispatch package, hosted launch, or project |
+| `foundry usage` | `--foundry-usage <record> ...` | Reconciled token usage and delivery baseline reports |
+| `foundry cancel` | `--cancel-goal <dir> --cancel-reason <text>` | Stop and close an active goal-bound execution |
+| `foundry board` | *(multi-worktree extension)* | Aggregate live station states, locks, intents, and paused goals across `--catalog` |
+| `foundry doctor` | *(multi-worktree extension)* | Non-destructive station health check (Git identity, rules, CodeGraph, locks, disk free) |
+
+### Full-pipeline preflight (`--dry-run`)
+
+Append `--dry-run` to `foundry run`, `recover`, `amend`, `review`, `analyze`, or a direct `--order` dispatch to perform a read-only preflight inspection (order hash/tag, Git workspace cleanliness, worktree lock & unresolved `ExecutionIntent` occupancy, CodeGraph database readiness, resolved staffing, and native binary paths) without model calls, lock acquisitions, or directory writes.
 
 ## Project setup and observation
 
