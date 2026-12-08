@@ -209,7 +209,7 @@ def reviewers(checkpoint, saved, *, role, provider, migrate, completed=(), exclu
             # Select against the destination's proposed model, including the peer's retained seat.
             if backend == 'agy':
                 from ._compute_selection import AGY_MODEL, named_reviewer
-                replacement = next((m for m in (AGY_MODEL, "gemini-4-carbon-high")
+                replacement = next((m for m in (AGY_MODEL, "gemini-4-carbon-high", "gemini-4-hydrogen-high")
                                     if review_model_id(m) not in blocked), None)
                 if not replacement:
                     raise ValueError("no independent AGY reviewer is available for this transfer")

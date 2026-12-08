@@ -386,6 +386,15 @@ def _disk_free_info(target_path: Path) -> dict[str, Any]:
 def _check_station_codegraph(workspace: Path, project: dict[str, Any]) -> dict[str, Any]:
     launch = project.get("launch") or {}
     argv = launch.get("FOUNDRY_CODEGRAPH_ARGV")
+    if not argv and project.get("git_common_dir"):
+        defaults_path = Path(project["git_common_dir"]) / "pdcl-dispatch" / "launch-defaults.json"
+        if defaults_path.is_file():
+            try:
+                shared = json.loads(defaults_path.read_bytes())
+                if isinstance(shared, dict) and isinstance(shared.get("launch"), dict):
+                    argv = shared["launch"].get("FOUNDRY_CODEGRAPH_ARGV")
+            except (OSError, ValueError):
+                argv = None
     if not argv:
         env_raw = os.environ.get("FOUNDRY_CODEGRAPH_ARGV")
         if env_raw:

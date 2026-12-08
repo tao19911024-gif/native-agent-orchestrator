@@ -62,7 +62,8 @@ def correction_options(options, correction):
     assignment = options.get("compute_assignment") or {}
     decisions = options.get('execution_decision') or {}
     decision = decisions.get('tier_escalation') or decisions.get('tier_reset')
-    if assignment.get('profile_version', 0) >= 5 and decision:
+    is_agy = backend_for_launcher(options.get("coding_launcher")) == "agy"
+    if (assignment.get('profile_version', 0) >= 5 or is_agy) and decision:
         pair = {'model': decision['model'], 'effort': decision['effort']}
         if options.get('role_compute'):
             policy = options['role_compute']
@@ -222,22 +223,25 @@ def run_owned(owner, order, evidence_dir, executable, correction, options):
             block_window = (block_window + [{"round": len(rounds)-1,
                 "outcome": rounds[-1]["outcome"], "result": result}])[-2:]
             promoted = False
-            if (options.get('compute_assignment') or {}).get('profile_version', 0) >= 5:
-                from ._compute_selection import escalation, tier_state
+            is_agy = backend_for_launcher(options.get('coding_launcher')) == 'agy'
+            if (options.get('compute_assignment') or {}).get('profile_version', 0) >= 5 or is_agy:
+                from ._compute_selection import agy_effort_for_model, escalation, tier_state
                 from ._foundry_goal_transitions import reserved_review_models
                 current = (child_manifest.get('requested_compute', {}).get('coding') or {}).get('model') or options.get('coding_model') or (options.get('role_compute') or {}).get('roles', {}).get('coding', {}).get('model')
                 findings = [f for r in result['reviews'] for f in r['findings']]
                 previous = [f for r in block_window[0]['result']['reviews'] for f in r['findings']] if len(block_window) == 2 else []
-                # The manager compares recurring findings in the retained candidate history.
-                manager_assesses_recurrence = (options.get('manager_state') or {}).get('review_convergence') == 2
+                # The manager compares recurring findings in the retained candidate history for native team delegates;
+                # single-executor AGY CLI `--model` upgrades are owned by Foundry across auto-amend rounds.
+                manager_assesses_recurrence = (options.get('manager_state') or {}).get('review_convergence') == 2 and not is_agy
                 decision = escalation(current, result.get('implementation_evidence', {}),
                                       prior_findings=() if manager_assesses_recurrence else previous,
                                       findings=findings, reserved_models=reserved_review_models(
                                           options.get('task_staffing'), options.get('compute_assignment'),
                                           options.get('reviewers'), options.get('manager_state')))
                 if decision:
+                    default_effort = agy_effort_for_model(current) if is_agy else 'high'
                     baseline = {'model': current,
-                        'effort': (child_manifest.get('requested_compute', {}).get('coding') or {}).get('effort') or options.get('coding_effort') or 'high'}
+                        'effort': (child_manifest.get('requested_compute', {}).get('coding') or {}).get('effort') or options.get('coding_effort') or default_effort}
                     options['execution_decision'] = tier_state(options.get('execution_decision'), baseline, decision)
                     previous_decisions = manifest.setdefault('tier_escalations', [])
                     fresh_consultation = not any(d['action'] == decision['action'] and d['from_model'] == decision['from_model']

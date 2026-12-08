@@ -7,6 +7,9 @@ It must never import from higher orchestration (`goal`, `cli`) layers.
 from __future__ import annotations
 
 from .._compute_selection import (
+    AGY_ESCALATION_LADDER,
+    AGY_MODEL,
+    AGY_TIERS,
     DEFAULT_GOAL_PROFILE,
     DEFAULT_TASK_KIND,
     ESCALATION_TIERS,
@@ -15,6 +18,7 @@ from .._compute_selection import (
     MEMBER_TIERS,
     REVIEW_PROFILES,
     TASK_KINDS,
+    agy_tier_for_model,
     backend_for_launcher,
     coding_review_conflict,
     compute_for_kind,
@@ -27,6 +31,7 @@ from .._compute_selection import (
     manager_compute,
     named_reviewer,
     profile_pair,
+    resolve_agy_model,
     resolve_goal_compute,
     resolve_goal_profile,
     resolve_native_team,
@@ -49,6 +54,9 @@ from .._model_catalogue import (
 )
 
 __all__ = [
+    "AGY_ESCALATION_LADDER",
+    "AGY_MODEL",
+    "AGY_TIERS",
     "BACKEND",
     "DEFAULT_GOAL_PROFILE",
     "DEFAULT_TASK_KIND",
@@ -60,6 +68,7 @@ __all__ = [
     "SNAPSHOT",
     "SNAPSHOT_DATE",
     "TASK_KINDS",
+    "agy_tier_for_model",
     "backend_for_launcher",
     "catalogue_scope",
     "codex_models",
@@ -76,6 +85,7 @@ __all__ = [
     "model",
     "named_reviewer",
     "profile_pair",
+    "resolve_agy_model",
     "resolve_goal_compute",
     "resolve_goal_profile",
     "resolve_native_team",
