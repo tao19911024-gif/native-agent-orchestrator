@@ -258,6 +258,29 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
             # External evidence is already owned by this explicit descriptor.
             pass
     if recovery:
+        if getattr(a, "dry_run", False):
+            from ._dry_run import build_dry_run_report
+            rec_path = Path(recovery)
+            rec_ws = project.workspace if project is not None else None
+            if rec_ws is None and (rec_path / "manifest.json").is_file():
+                try:
+                    saved_wt = json.loads((rec_path / "manifest.json").read_bytes()).get("worktree")
+                    if saved_wt:
+                        rec_ws = Path(saved_wt)
+                except (OSError, ValueError):
+                    rec_ws = None
+            report = build_dry_run_report(
+                mode="recovery",
+                order_arg=str(order),
+                workspace=rec_ws,
+                project=project,
+                project_adapter=project_adapter,
+                recover_goal_dir=rec_path,
+                recovery_plan=getattr(a, "_dry_run_recovery_plan", None),
+                predicted_evidence=rec_path,
+            )
+            _print_report(report)
+            return 0 if report["ready"] else 2
         try:
             from .foundry_goal import recover_goal
             prompt_file = getattr(a, "prompt_file", None)
@@ -481,7 +504,7 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
         if amend_from and printed_team is None:
             printed_team = prior.get('native_team')
         printed_profile = team_profile or (printed_team or {}).get('profile')
-        print("FOUNDRY COMPUTE: " + json.dumps({"task_kind": task_kind, "profile": profile, "roles": selected,
+        staffing_summary = {"task_kind": task_kind, "profile": profile, "roles": selected,
                **({'coordination_policy': 'opus_until_measured_claude_quota_unavailable',
                    'requested_manager_profile': getattr(a, 'manager_profile', None)}
                   if a.foundry_goal and not amend_from and coding_backend == 'codex' and manager_profile == 'opus' else {}),
@@ -499,10 +522,48 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                **({"team_source_detail": team_source_detail} if team_source_detail else {}),
                **({"admission": admission_staffing} if admission_staffing else {}),
                "model_catalogue": resolved(),
-               "scope": "new goal staffing; amendments and recovery retain recorded choices"},
+               "scope": "new goal staffing; amendments and recovery retain recorded choices"}
+        print("FOUNDRY COMPUTE: " + json.dumps(staffing_summary,
                ensure_ascii=True, sort_keys=True), file=sys.stderr)
         if getattr(a, "print_staffing", False):
             return 0
+        if getattr(a, "dry_run", False):
+            from ._dry_run import build_dry_run_report
+            dry_mode = "review" if review else "analyze" if a.foundry_analyze else "amendment" if amend_from else "goal"
+            dry_ws = (
+                project.workspace
+                if project is not None
+                else Path(a.worktree)
+                if a.worktree
+                else project_adapter.goal_workspace(order)
+                if project_adapter is not None and hasattr(project_adapter, "goal_workspace")
+                else None
+            )
+            dry_kind = "review" if review else "analysis" if a.foundry_analyze else "goal"
+            explicit_ev = a.analysis_evidence if a.foundry_analyze else a.goal_evidence
+            predicted_ev = (
+                str(Path(explicit_ev).resolve())
+                if explicit_ev
+                else str(project.evidence(order) / f"{dry_kind}-<run-id>")
+                if project is not None
+                else None
+            )
+            extra_checks: dict = {}
+            if review:
+                extra_checks["review_range"] = {"base": a.review_base, "head": a.review_head}
+            report = build_dry_run_report(
+                mode=dry_mode,
+                order_arg=a.order,
+                workspace=dry_ws,
+                project=project,
+                project_adapter=project_adapter,
+                launcher=None if (review or a.foundry_analyze) else a.launcher,
+                staffing=staffing_summary,
+                predicted_evidence=predicted_ev,
+                extra_checks=extra_checks,
+            )
+            _print_report(report)
+            return 0 if report["ready"] else 2
         if (profile == "astra" and team_profile == "none" and not amend_from and not review_profile
                 and all(role.get("model") == model("astra") for role in selected.values())):
             print("Astra profile selected for coding, review and correction; adaptive delegation is off. "

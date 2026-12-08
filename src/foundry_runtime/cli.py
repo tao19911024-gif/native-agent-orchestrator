@@ -7,14 +7,22 @@ from pathlib import Path
 import sys
 from ._app_server_policy import add_policy_arguments, policy_from_arguments
 from ._compute_selection import backend_for_launcher
+from ._subcommands import SUBCOMMAND_EPILOG, is_subcommand_invocation, translate_subcommand
 from ._task_deadline import normalize as task_deadline
 from ._task_identity import normalized_line
 
 
 def main(argv=None, *, project_adapter=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if is_subcommand_invocation(argv):
+        argv = translate_subcommand(argv, allow_adapter_flags=project_adapter is not None)
+    explicit_hosted_arg = any(item == "--hosted" or item.startswith("--hosted=") for item in argv)
     from . import _foundry_dispatch as owner
-    ap = argparse.ArgumentParser(description="Run or continue Foundry work under the selected project rules.")
+    ap = argparse.ArgumentParser(
+        description="Run or continue Foundry work under the selected project rules.",
+        epilog=SUBCOMMAND_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--order", help="path to the order; runs the gate chain first")
     from .foundry_entry import add_arguments
     add_arguments(ap)
@@ -50,7 +58,13 @@ def main(argv=None, *, project_adapter=None) -> int:
     ap.add_argument('--hosted-status', help='read the exact independently hosted launch, without starting work')
     ap.add_argument('--cancel-goal', metavar='DIRECTORY', help='stop and close the exact goal-bound execution, retaining work and evidence')
     ap.add_argument('--cancel-reason', help='reason for --cancel-goal; no recovery authorization is required')
+    ap.add_argument('--dry-run', action='store_true',
+                    help='run read-only preflight inspection (order, workspace, occupancy, CodeGraph, staffing, binaries) without launching')
     a = ap.parse_args(argv)
+    if a.dry_run:
+        if (explicit_hosted_arg or a.cancel_goal or a.cancel_reason or a.hosted_status
+                or a.foundry_usage or a.foundry_project or a.steer or a.resume):
+            ap.error('--dry-run applies to local --order / goal / review / analyze preflight without --hosted, --resume, --steer, or status/cancel flags')
     if a.cancel_goal or a.cancel_reason:
         if not a.cancel_goal or not a.cancel_reason or any((a.order, a.resume, a.steer, a.recover_goal,
                 a.amend_from, a.foundry_goal, a.foundry_review, a.foundry_analyze, a.hosted_status)):
@@ -83,15 +97,18 @@ def main(argv=None, *, project_adapter=None) -> int:
     if a.recovery_preflight:
         print(json.dumps(recovery_plan, ensure_ascii=True, indent=2))
         return 0 if recovery_plan and recovery_plan['status'] in {'ready', 'not_applicable'} else 2
-    if recovery_plan and recovery_plan['status'] == 'attention_required':
-        print(json.dumps(recovery_plan, ensure_ascii=True, indent=2), file=sys.stderr)
-        return 2
-    if recovery_plan and recovery_plan['status'] in {'ready', 'reconciliation_required'}:
-        python = recovery_plan['runtime_python']
-        if Path(python).resolve() != Path(sys.executable).resolve():
-            print('Recovery uses recorded runtime: ' + python, flush=True)
-            return recovery_preflight.execute_recorded(recovery_plan, argv,
-                entry=str(Path(sys.argv[0]).resolve()) if project_adapter is not None else None)
+    if a.dry_run and a.recover_goal:
+        a._dry_run_recovery_plan = recovery_plan
+    else:
+        if recovery_plan and recovery_plan['status'] == 'attention_required':
+            print(json.dumps(recovery_plan, ensure_ascii=True, indent=2), file=sys.stderr)
+            return 2
+        if recovery_plan and recovery_plan['status'] in {'ready', 'reconciliation_required'}:
+            python = recovery_plan['runtime_python']
+            if Path(python).resolve() != Path(sys.executable).resolve():
+                print('Recovery uses recorded runtime: ' + python, flush=True)
+                return recovery_preflight.execute_recorded(recovery_plan, argv,
+                    entry=str(Path(sys.argv[0]).resolve()) if project_adapter is not None else None)
     if a.upgrade_runtime:
         from ._foundry_goal_upgrade import route
         try:
@@ -125,7 +142,7 @@ def main(argv=None, *, project_adapter=None) -> int:
     launch_scope = getattr(selected, "launch_scope", nullcontext)
     with adapter_scope(selected), catalogue_scope(selected.catalogue_cache), launch_scope(), recovery_preflight.launch_scope(
             recovery_plan.get('environment', {}) if recovery_plan and recovery_plan['status'] in {'ready', 'reconciliation_required'} else {}):
-        if a.hosted and not (a.foundry_analyze and a.retained_only):
+        if a.hosted and not a.dry_run and not (a.foundry_analyze and a.retained_only):
             if a.steer or not (a.order or a.resume or a.recover_goal or a.amend_from):
                 ap.error('--hosted requires a dispatch or explicit recovery, not a status/steering command')
             from ._hosted import submit
@@ -243,6 +260,24 @@ def _selected_main(owner, a, ap, project, project_adapter):
         return 0
 
     if a.order:
+        if a.dry_run:
+            from ._dry_run import build_dry_run_report
+            target_ws = project.workspace if project is not None else (Path(a.worktree) if a.worktree else None)
+            if target_ws is None and project_adapter is not None and hasattr(project_adapter, "goal_workspace"):
+                try:
+                    target_ws = project_adapter.goal_workspace(Path(a.order).resolve())
+                except Exception:
+                    target_ws = None
+            report = build_dry_run_report(
+                mode="direct_dispatch",
+                order_arg=a.order,
+                workspace=target_ws,
+                project=project,
+                project_adapter=project_adapter,
+                launcher=a.launcher,
+            )
+            print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+            return 0 if report["ready"] else 2
         order = Path(a.order)
         if not order.is_file():
             owner.die("REFUSE dispatch: no such order %s" % order)
