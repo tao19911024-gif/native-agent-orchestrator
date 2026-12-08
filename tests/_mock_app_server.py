@@ -11,7 +11,10 @@ import time
 DEFAULT_SID = "00000000-0000-0000-0000-000000000001"
 SCRIPT_PATH = Path(__file__).resolve()
 
-# Retained compatibility snippet for legacy sibling tests that import SERVER directly.
+# Retained compatibility snippet for the 12 sibling test modules that still
+# import `SERVER` from `test_owned_goal_recovery` and apply substring `.replace()`
+# patches. Removal condition: delete once those 12 sibling modules migrate to
+# `mock_app_server_argv(...)`.
 LEGACY_SERVER_SCRIPT = '''import sys,json,time
 sid="00000000-0000-0000-0000-000000000001"
 def send(row): print(json.dumps(row),flush=True)

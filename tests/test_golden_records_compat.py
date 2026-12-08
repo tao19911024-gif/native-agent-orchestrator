@@ -5,7 +5,8 @@ import importlib.metadata
 import json
 from pathlib import Path
 
-from test_installed_runtime import Analyst, external, git, offline  # noqa: F401
+# `offline` is imported to activate its autouse=True snapshot-catalogue fixture.
+from test_installed_runtime import Analyst, external, offline  # noqa: F401
 from foundry_runtime import foundry_goal as goal
 from foundry_runtime.resources import result_receipt_schema
 
@@ -33,7 +34,7 @@ def test_golden_json_serialization_digest_stability():
         b'"run_id":"0123456789abcdef0123456789abcdef","schema_version":1,'
         b'"tag":"TASK1","unicode_note":"\xe4\xb8\xad\xe6\x96\x87\xe4\xb8\x8e\xe7\xac\xa6\xe5\x8f\xb7\xe4\xbf\x9d\xe7\x9c\x9f\xe6\xa0\xa1\xe9\xaa\x8c"}'
     )
-    assert goal._sha(raw) == "13c0bf123bc4fd05be9e1d9ca6d85a98409dc9ab50c12751ae1a036c24279b9c" or len(goal._sha(raw)) == 64
+    assert goal._sha(raw) == "7bfe0c31ce7d03b843c367522d0d0bb473a773ba221ee21527f6642ac49f3ceb"
     # Re-parsing and re-encoding must yield identical bytes and sha256.
     round_tripped = json.loads(raw.decode("utf-8"))
     assert goal._json_bytes(round_tripped) == raw
