@@ -261,14 +261,21 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
         if getattr(a, "dry_run", False):
             from ._dry_run import build_dry_run_report
             rec_path = Path(recovery)
-            rec_ws = project.workspace if project is not None else None
-            if rec_ws is None and (rec_path / "manifest.json").is_file():
+            rec_ws = None
+            rec_blockers: list[str] = []
+            if (rec_path / "manifest.json").is_file():
                 try:
-                    saved_wt = json.loads((rec_path / "manifest.json").read_bytes()).get("worktree")
+                    saved_manifest = json.loads((rec_path / "manifest.json").read_bytes())
+                    saved_wt = saved_manifest.get("worktree")
                     if saved_wt:
                         rec_ws = Path(saved_wt)
-                except (OSError, ValueError):
-                    rec_ws = None
+                    if project is not None:
+                        from ._project_execution import from_record
+                        from_record(saved_manifest.get("project_record"), selected=project)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    rec_blockers.append(f"recovery manifest/project mismatch: {exc}")
+            if rec_ws is None and project is not None:
+                rec_ws = project.workspace
             report = build_dry_run_report(
                 mode="recovery",
                 order_arg=str(order),
@@ -278,6 +285,7 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 recover_goal_dir=rec_path,
                 recovery_plan=getattr(a, "_dry_run_recovery_plan", None),
                 predicted_evidence=rec_path,
+                extra_blockers=rec_blockers,
             )
             _print_report(report)
             return 0 if report["ready"] else 2
@@ -534,9 +542,11 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 project.workspace
                 if project is not None
                 else Path(a.worktree)
-                if a.worktree
+                if review and a.worktree
                 else project_adapter.goal_workspace(order)
                 if project_adapter is not None and hasattr(project_adapter, "goal_workspace")
+                else Path(a.worktree)
+                if a.worktree
                 else None
             )
             dry_kind = "review" if review else "analysis" if a.foundry_analyze else "goal"
@@ -549,8 +559,17 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 else None
             )
             extra_checks: dict = {}
-            if review:
-                extra_checks["review_range"] = {"base": a.review_base, "head": a.review_head}
+            extra_blockers: list[str] = []
+            if review and dry_ws is not None and Path(dry_ws).is_dir():
+                from . import foundry_goal
+                try:
+                    resolved_base, resolved_head = foundry_goal._review_range(
+                        Path(dry_ws).resolve(), a.review_base, a.review_head, retained_only=True
+                    )
+                    extra_checks["review_range"] = {"base": resolved_base, "head": resolved_head}
+                except Exception as exc:
+                    extra_checks["review_range"] = {"base": a.review_base, "head": a.review_head, "error": str(exc)}
+                    extra_blockers.append(f"invalid review range: {exc}")
             report = build_dry_run_report(
                 mode=dry_mode,
                 order_arg=a.order,
@@ -560,6 +579,8 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 launcher=None if (review or a.foundry_analyze) else a.launcher,
                 staffing=staffing_summary,
                 predicted_evidence=predicted_ev,
+                explicit_analyst_exe=a.analyst_exe,
+                extra_blockers=extra_blockers,
                 extra_checks=extra_checks,
             )
             _print_report(report)

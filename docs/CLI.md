@@ -24,6 +24,8 @@ Foundry supports both focused subcommands (`foundry <subcommand> ...`) and all l
 | `foundry status` | `--foundry-project status ...` / `--hosted-status ...` | Read-only status of a goal, dispatch package, hosted launch, or project |
 | `foundry usage` | `--foundry-usage <record> ...` | Reconciled token usage and delivery baseline reports |
 | `foundry cancel` | `--cancel-goal <dir> --cancel-reason <text>` | Stop and close an active goal-bound execution |
+| `foundry board` | *(multi-worktree extension)* | Aggregate live station states, locks, intents, and paused goals across `--catalog` |
+| `foundry doctor` | *(multi-worktree extension)* | Non-destructive station health check (Git identity, rules, CodeGraph, locks, disk free) |
 
 ### Full-pipeline preflight (`--dry-run`)
 

@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 from typing import Any
 
+from ._codex_command import resolve_codex
 from ._execution_intent import ExecutionIntent, IntentConflict
 from ._foundry_project import _git as project_git
 from ._task_identity import normalized_line
-from .foundry_native_support import resolve_executable
 from .goal.contracts import FileFact
 
 
@@ -154,7 +155,7 @@ def _inspect_code_index(workspace: Path | None, project: Any) -> dict[str, Any]:
             has_files_table = bool(row and row[0])
         return {
             "configured": configured,
-            "status": "ready_on_disk" if (configured and has_files_table) else "database_present_unconfigured" if has_files_table else "schema_missing",
+            "status": "database_present" if (configured and has_files_table) else "database_present_unconfigured" if has_files_table else "schema_missing",
             "database_path": str(db_path),
         }
     except sqlite3.Error as exc:
@@ -166,14 +167,32 @@ def _inspect_code_index(workspace: Path | None, project: Any) -> dict[str, Any]:
         }
 
 
-def _inspect_executables(backends: set[str]) -> dict[str, dict[str, Any]]:
+def _probe_backend_readonly(backend: str) -> dict[str, Any]:
+    """Read-only native client binary lookup (never copies or retains into sys.prefix)."""
+    if backend == "codex":
+        try:
+            return {"available": True, "executable": resolve_codex()}
+        except (OSError, ValueError) as exc:
+            return {"available": False, "error": str(exc)}
+    candidates = ("claude", "claude.cmd") if backend == "claude" else ("agy", "agy.cmd") if backend == "agy" else (backend,)
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return {"available": True, "executable": str(Path(found).resolve())}
+    return {"available": False, "error": f"{backend} executable not found on PATH"}
+
+
+def _inspect_executables(backends: set[str], explicit_analyst_exe: str | None = None) -> dict[str, dict[str, Any]]:
     results: dict[str, dict[str, Any]] = {}
     for backend in sorted(b for b in backends if b):
-        try:
-            exe = resolve_executable(backend)
-            results[backend] = {"available": True, "executable": str(exe)}
-        except (OSError, ValueError) as exc:
-            results[backend] = {"available": False, "error": str(exc)}
+        results[backend] = _probe_backend_readonly(backend)
+    if explicit_analyst_exe:
+        exe_path = Path(explicit_analyst_exe)
+        results["explicit_analyst_exe"] = {
+            "available": exe_path.is_file(),
+            "executable": str(exe_path.resolve()) if exe_path.is_file() else str(exe_path),
+            **({} if exe_path.is_file() else {"error": f"analyst executable not found: {exe_path}"}),
+        }
     return results
 
 
@@ -189,6 +208,8 @@ def build_dry_run_report(
     predicted_evidence: str | Path | None = None,
     recover_goal_dir: str | Path | None = None,
     recovery_plan: dict[str, Any] | None = None,
+    explicit_analyst_exe: str | None = None,
+    extra_blockers: list[str] | None = None,
     extra_checks: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble a complete read-only preflight report without side effects."""
@@ -198,6 +219,10 @@ def build_dry_run_report(
 
     ws_info, ws_blockers = _inspect_workspace(workspace)
     blockers.extend(ws_blockers)
+    if mode == "goal" and ws_info.get("valid_git") and not ws_info.get("clean"):
+        blockers.append("new goal requires a clean worktree (uncommitted or untracked changes present)")
+    if extra_blockers:
+        blockers.extend(extra_blockers)
 
     common_dir: Path | None = None
     source_verifier = None
@@ -240,7 +265,9 @@ def build_dry_run_report(
         if isinstance(mgr, dict) and mgr.get("backend"):
             backends.add(mgr["backend"])
 
-    executables = _inspect_executables(backends)
+    executables = _inspect_executables(backends, explicit_analyst_exe=explicit_analyst_exe)
+    if explicit_analyst_exe and not executables["explicit_analyst_exe"]["available"]:
+        blockers.append(executables["explicit_analyst_exe"]["error"])
 
     return {
         "dry_run": True,

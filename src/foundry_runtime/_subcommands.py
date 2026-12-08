@@ -7,6 +7,7 @@ option isolation, while keeping all legacy flat `--flag` invocations 100% intact
 from __future__ import annotations
 
 import argparse
+import json
 from typing import Sequence
 
 from ._app_server_policy import add_policy_arguments
@@ -15,6 +16,7 @@ from ._compute_selection import GOAL_PROFILES, MANAGER_PROFILES, REVIEW_PROFILES
 CORE_SUBCOMMANDS = frozenset(
     {"run", "recover", "amend", "review", "analyze", "status", "usage", "cancel"}
 )
+DIRECT_SUBCOMMANDS = frozenset({"board", "doctor"})
 
 SUBCOMMAND_EPILOG = """Subcommands (run `foundry <subcommand> --help` for focused options):
   run       Execute a new goal through coding, checks, and dual independent review
@@ -32,6 +34,89 @@ SUBCOMMAND_EPILOG = """Subcommands (run `foundry <subcommand> --help` for focuse
 
 def is_subcommand_invocation(argv: Sequence[str]) -> bool:
     return bool(argv) and argv[0] in CORE_SUBCOMMANDS
+
+
+def is_direct_subcommand_invocation(argv: Sequence[str]) -> bool:
+    return bool(argv) and argv[0] in DIRECT_SUBCOMMANDS
+
+
+def handle_direct_subcommand(argv: Sequence[str]) -> int | None:
+    """Execute read-only multi-station subcommands (`board` / `doctor`) directly."""
+    if not is_direct_subcommand_invocation(argv):
+        return None
+    subcmd = argv[0]
+    rest = list(argv[1:])
+
+    if subcmd == "board":
+        ap = argparse.ArgumentParser(
+            prog="foundry board",
+            description="Aggregate live multi-worktree station status across a descriptor catalog.",
+        )
+        ap.add_argument("--catalog", help="directory of foundry-project-1 *.json descriptors")
+        ap.add_argument(
+            "--project-config",
+            action="append",
+            default=[],
+            help="individual foundry-project-1 descriptor file (repeatable)",
+        )
+        ap.add_argument(
+            "--max-recent-goals",
+            type=int,
+            default=20,
+            help="maximum recent goal directories inspected per evidence root (default: 20)",
+        )
+        ap.add_argument("--table", action="store_true", help="render human-readable aligned terminal table")
+        ns = ap.parse_args(rest)
+        if not ns.catalog and not ns.project_config:
+            ap.error("supply --catalog DIRECTORY and/or --project-config FILE")
+        from .observation.station_ops import format_board_table, inspect_station_board
+
+        try:
+            report = inspect_station_board(
+                catalog=ns.catalog,
+                project_configs=ns.project_config,
+                max_recent_goals=ns.max_recent_goals,
+            )
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+        if ns.table:
+            print(format_board_table(report))
+        else:
+            print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
+
+    if subcmd == "doctor":
+        ap = argparse.ArgumentParser(
+            prog="foundry doctor",
+            description="Run non-destructive station health, binary, lock, CodeGraph, and storage checks.",
+        )
+        ap.add_argument("--catalog", help="directory of foundry-project-1 *.json descriptors")
+        ap.add_argument(
+            "--project-config",
+            action="append",
+            default=[],
+            help="individual foundry-project-1 descriptor file (repeatable)",
+        )
+        ap.add_argument("--table", action="store_true", help="render human-readable aligned terminal table")
+        ns = ap.parse_args(rest)
+        if not ns.catalog and not ns.project_config:
+            ap.error("supply --catalog DIRECTORY and/or --project-config FILE")
+        from .observation.station_ops import format_doctor_table, run_station_doctor
+
+        try:
+            report = run_station_doctor(
+                catalog=ns.catalog,
+                project_configs=ns.project_config,
+            )
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+        if ns.table:
+            print(format_doctor_table(report))
+        else:
+            print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+        return 2 if report["status"] == "unhealthy" else 0
+
+    return None
 
 
 def _add_project_inputs(parser: argparse.ArgumentParser, *, include_worktree: bool = False) -> None:
@@ -59,13 +144,18 @@ def _forward_project_inputs(ns: argparse.Namespace, out: list[str]) -> None:
 
 def _forward_policy_inputs(ns: argparse.Namespace, out: list[str]) -> None:
     for attr, flag in (
-        ("inactivity_seconds", "--inactivity-seconds"),
-        ("overall_seconds", "--overall-seconds"),
-        ("interrupt_grace_seconds", "--interrupt-grace-seconds"),
+        ("app_server_inactivity_seconds", "--app-server-inactivity-seconds"),
+        ("app_server_overall_seconds", "--app-server-overall-seconds"),
+        ("app_server_rpc_seconds", "--app-server-rpc-seconds"),
+        ("app_server_interrupt_grace_seconds", "--app-server-interrupt-grace-seconds"),
     ):
         val = getattr(ns, attr, None)
         if val is not None:
             out += [flag, str(val)]
+    retries = getattr(ns, "app_server_capacity_retry_seconds", None)
+    if retries is not None:
+        out.append("--app-server-capacity-retry-seconds")
+        out.extend(str(item) for item in retries)
 
 
 def translate_subcommand(argv: Sequence[str], *, allow_adapter_flags: bool = False) -> list[str]:

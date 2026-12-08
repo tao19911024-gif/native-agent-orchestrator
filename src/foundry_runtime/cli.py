@@ -7,13 +7,21 @@ from pathlib import Path
 import sys
 from ._app_server_policy import add_policy_arguments, policy_from_arguments
 from ._compute_selection import backend_for_launcher
-from ._subcommands import SUBCOMMAND_EPILOG, is_subcommand_invocation, translate_subcommand
+from ._subcommands import (
+    SUBCOMMAND_EPILOG,
+    handle_direct_subcommand,
+    is_subcommand_invocation,
+    translate_subcommand,
+)
 from ._task_deadline import normalize as task_deadline
 from ._task_identity import normalized_line
 
 
 def main(argv=None, *, project_adapter=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    direct_result = handle_direct_subcommand(argv)
+    if direct_result is not None:
+        return direct_result
     if is_subcommand_invocation(argv):
         argv = translate_subcommand(argv, allow_adapter_flags=project_adapter is not None)
     explicit_hosted_arg = any(item == "--hosted" or item.startswith("--hosted=") for item in argv)
@@ -63,8 +71,8 @@ def main(argv=None, *, project_adapter=None) -> int:
     a = ap.parse_args(argv)
     if a.dry_run:
         if (explicit_hosted_arg or a.cancel_goal or a.cancel_reason or a.hosted_status
-                or a.foundry_usage or a.foundry_project or a.steer or a.resume):
-            ap.error('--dry-run applies to local --order / goal / review / analyze preflight without --hosted, --resume, --steer, or status/cancel flags')
+                or a.foundry_usage or a.foundry_project or a.steer or a.resume or a.upgrade_runtime):
+            ap.error('--dry-run applies to local --order / goal / review / analyze preflight without --hosted, --upgrade-runtime, --resume, --steer, or status/cancel flags')
     if a.cancel_goal or a.cancel_reason:
         if not a.cancel_goal or not a.cancel_reason or any((a.order, a.resume, a.steer, a.recover_goal,
                 a.amend_from, a.foundry_goal, a.foundry_review, a.foundry_analyze, a.hosted_status)):
@@ -140,29 +148,37 @@ def main(argv=None, *, project_adapter=None) -> int:
         ap.error("select --project-config or provide the project adapter at the project entry")
     selected = project if project is not None else project_adapter
     launch_scope = getattr(selected, "launch_scope", nullcontext)
-    with adapter_scope(selected), catalogue_scope(selected.catalogue_cache), launch_scope(), recovery_preflight.launch_scope(
-            recovery_plan.get('environment', {}) if recovery_plan and recovery_plan['status'] in {'ready', 'reconciliation_required'} else {}):
-        if a.hosted and not a.dry_run and not (a.foundry_analyze and a.retained_only):
-            if a.steer or not (a.order or a.resume or a.recover_goal or a.amend_from):
-                ap.error('--hosted requires a dispatch or explicit recovery, not a status/steering command')
-            from ._hosted import submit
-            remaining, skip = [], False
-            for item in argv:
-                if skip:
-                    skip = False
-                elif item == '--hosted':
-                    skip = True
-                elif not item.startswith('--hosted='):
-                    remaining.append(item)
-            entry = None
-            if project_adapter is not None and project is None:
-                # The existing PDCL entry owns its gates and interpreter pin.
-                entry = str(Path(sys.argv[0]).resolve(strict=True))
-                remaining = ['--runtime-python', sys.executable, *remaining]
-            report = submit(a.hosted, remaining, entry=entry)
-            print('FOUNDRY_FOLLOW_UP ' + json.dumps(report, ensure_ascii=True), flush=True)
-            return 0 if report['status'] in ('pending', 'outcome_available', 'result_available', 'launch_finished') else 1
-        return _selected_main(owner, a, ap, project, project_adapter)
+    previous_catalogue_mode = os.environ.get("PDCL_MODEL_CATALOGUE")
+    if a.dry_run and not previous_catalogue_mode:
+        # Never issue paid vendor probe calls or mutate model-catalogue.json during dry-run.
+        os.environ["PDCL_MODEL_CATALOGUE"] = "snapshot"
+    try:
+        with adapter_scope(selected), catalogue_scope(selected.catalogue_cache), launch_scope(), recovery_preflight.launch_scope(
+                recovery_plan.get('environment', {}) if recovery_plan and recovery_plan['status'] in {'ready', 'reconciliation_required'} else {}):
+            if a.hosted and not a.dry_run and not (a.foundry_analyze and a.retained_only):
+                if a.steer or not (a.order or a.resume or a.recover_goal or a.amend_from):
+                    ap.error('--hosted requires a dispatch or explicit recovery, not a status/steering command')
+                from ._hosted import submit
+                remaining, skip = [], False
+                for item in argv:
+                    if skip:
+                        skip = False
+                    elif item == '--hosted':
+                        skip = True
+                    elif not item.startswith('--hosted='):
+                        remaining.append(item)
+                entry = None
+                if project_adapter is not None and project is None:
+                    # The existing PDCL entry owns its gates and interpreter pin.
+                    entry = str(Path(sys.argv[0]).resolve(strict=True))
+                    remaining = ['--runtime-python', sys.executable, *remaining]
+                report = submit(a.hosted, remaining, entry=entry)
+                print('FOUNDRY_FOLLOW_UP ' + json.dumps(report, ensure_ascii=True), flush=True)
+                return 0 if report['status'] in ('pending', 'outcome_available', 'result_available', 'launch_finished') else 1
+            return _selected_main(owner, a, ap, project, project_adapter)
+    finally:
+        if a.dry_run and not previous_catalogue_mode:
+            os.environ.pop("PDCL_MODEL_CATALOGUE", None)
 
 
 def _selected_main(owner, a, ap, project, project_adapter):

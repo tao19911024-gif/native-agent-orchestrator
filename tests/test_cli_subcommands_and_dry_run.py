@@ -46,6 +46,23 @@ def test_subcommand_detection_and_strict_option_isolation():
         "operator stop",
     ]
 
+    # App-server policy flags (including empty retry list) forward losslessly on `run` and `amend`.
+    run_with_policy = translate_subcommand(
+        [
+            "run",
+            "--order",
+            "TASK1.md",
+            "--launcher",
+            "app-server",
+            "--app-server-overall-seconds",
+            "30",
+            "--app-server-capacity-retry-seconds",
+        ]
+    )
+    assert "--app-server-overall-seconds" in run_with_policy
+    assert "30.0" in run_with_policy
+    assert run_with_policy[-1] == "--app-server-capacity-retry-seconds"
+
 
 def test_foundry_run_dry_run_inspects_without_creating_files_or_locks(
     external, tmp_path, capsys, monkeypatch  # noqa: F811
