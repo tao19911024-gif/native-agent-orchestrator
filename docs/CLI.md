@@ -141,6 +141,20 @@ It resolves models through the installed clients and returns before admission,
 coding, or review. `--task-kind` and `--compute-profile` select staffing; their
 accepted values are listed in `--help`.
 
+For Antigravity CLI (`--launcher agy`), `--coding-model` and `--review-model`
+accept short Gemini-4 tier aliases (`hydrogen` -> `gemini-4-hydrogen-high`,
+`carbon` -> `gemini-4-carbon-high`, `neon` -> `gemini-4-neon-high`) as well as
+full `gemini-*` model IDs. Projects may set `default_staffing.agy_coding_model`
+(for example `"gemini-4-carbon-high"`) in their descriptor or in shared
+`<git_common_dir>/pdcl-dispatch/launch-defaults.json` (which supplies fallback
+`launch`, `default_disposable_scratch`, and `default_staffing` values without
+modifying frozen worktree descriptor hashes). AGY coding rounds on `hydrogen` or
+`carbon` escalate automatically one tier up (`hydrogen -> carbon -> neon`) on
+recurring `P0`/`P1` review findings, reviewer-identified evidence
+contradictions, or measured provider limits, and reset to baseline once
+resolved. Cross-vendor review profiles include `opus-astra`, `opus-sol`,
+`sonnet-astra`, and `sonnet-sol`.
+
 For a committed range with an existing task order, use `--foundry-review` with
 `--review-base`, `--review-head`, and `--goal-evidence`. This selects independent
 review of that candidate. See the [coding and review example](../examples/REVIEW.md).

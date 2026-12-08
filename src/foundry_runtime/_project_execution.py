@@ -50,30 +50,65 @@ class ProjectExecution:
         from ._project_context import ProjectContext
         return ProjectContext.descriptor_context(self)
 
+    def _shared_dispatch_defaults(self) -> dict:
+        """Read optional shared repository defaults from `<git_common_dir>/pdcl-dispatch/launch-defaults.json`.
+
+        This allows worktree descriptors whose on-disk bytes (`descriptor_sha256`) are frozen by
+        active or paused historical tasks to inherit shared repository CodeGraph launch settings,
+        disposable scratch defaults, and new-goal staffing defaults without mutating descriptor hashes.
+        Explicit descriptor keys always take precedence over shared defaults.
+        """
+        defaults_path = self.common_dir / "pdcl-dispatch" / "launch-defaults.json"
+        if not defaults_path.is_file():
+            return {}
+        data = json.loads(defaults_path.read_bytes())
+        if not isinstance(data, dict):
+            raise ValueError("launch-defaults.json must contain a JSON object")
+        allowed = {"launch", "default_provider", "default_staffing", "default_disposable_scratch", "default_disposable_scratch_root"}
+        unknown = set(data) - allowed
+        if unknown:
+            raise ValueError("unknown launch-defaults.json keys: " + ", ".join(sorted(unknown)))
+        if "launch" in data:
+            from ._launch_context import validate_project_launch
+            validate_project_launch(data["launch"])
+        return data
+
     @property
     def default_provider(self):
-        return self.project.get('default_provider')
+        if "default_provider" in self.project:
+            return self.project.get("default_provider")
+        return self._shared_dispatch_defaults().get("default_provider")
 
     @property
     def default_staffing(self):
-        return self.project.get('default_staffing', {})
+        shared = self._shared_dispatch_defaults().get("default_staffing") or {}
+        own = self.project.get("default_staffing") or {}
+        if not isinstance(shared, dict) or not isinstance(own, dict):
+            return self.project.get("default_staffing", {})
+        return {**shared, **own}
 
     @property
     def default_disposable_scratch(self):
-        return self.project.get('default_disposable_scratch', False)
+        if "default_disposable_scratch" in self.project:
+            return self.project.get("default_disposable_scratch", False)
+        return self._shared_dispatch_defaults().get("default_disposable_scratch", False)
 
     @property
     def default_disposable_scratch_root(self):
-        return self.project.get('default_disposable_scratch_root')
+        if "default_disposable_scratch_root" in self.project:
+            return self.project.get("default_disposable_scratch_root")
+        return self._shared_dispatch_defaults().get("default_disposable_scratch_root")
 
     def execution_profile(self, provider):
         return self.context.record()["execution_profiles"][provider]
 
     @contextmanager
     def launch_scope(self):
-        """Apply descriptor-owned launch inputs through the existing launch capture."""
+        """Apply descriptor-owned launch inputs (falling back to shared repository launch defaults)."""
+        shared_launch = self._shared_dispatch_defaults().get("launch") or {}
+        merged_launch = {**shared_launch, **self.project.get("launch", {})}
         environment = {key: json.dumps(value) if isinstance(value, list) else str(value)
-                       for key, value in self.project.get("launch", {}).items()}
+                       for key, value in merged_launch.items()}
         previous = {key: os.environ.get(key) for key in environment}
         os.environ.update(environment)
         try:
@@ -219,19 +254,29 @@ def goal_defaults(project):
     if scratch_root is not None and (not isinstance(scratch_root, (str, Path)) or not Path(scratch_root).is_absolute()):
         raise ValueError('default_disposable_scratch_root must be an absolute directory')
     staffing = getattr(project, 'default_staffing', {})
-    from ._compute_selection import GOAL_PROFILES, REVIEW_PROFILES, MANAGER_PROFILES
+    from ._compute_selection import GOAL_PROFILES, REVIEW_PROFILES, MANAGER_PROFILES, compute_kwargs, resolve_agy_model
     choices = {'compute_profile': GOAL_PROFILES, 'review_profile': REVIEW_PROFILES,
                'manager_profile': MANAGER_PROFILES, 'team_profile': ('none', 'adaptive')}
-    if not isinstance(staffing, dict) or any(
-            key not in choices or not isinstance(value, str) or value not in choices[key]
-            for key, value in staffing.items()):
+    if not isinstance(staffing, dict):
         raise ValueError('default_staffing needs supported compute, review, manager or team profiles')
-    profile = staffing.get('compute_profile')
+    normalized_staffing = {}
+    for key, value in staffing.items():
+        if key == 'agy_coding_model':
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError('default_staffing agy_coding_model must be a non-empty AGY model ID or tier')
+            resolved_agy = resolve_agy_model(value)
+            compute_kwargs(resolved_agy, None, backend='agy')
+            normalized_staffing[key] = resolved_agy
+        elif key not in choices or not isinstance(value, str) or value not in choices[key]:
+            raise ValueError('default_staffing needs supported compute, review, manager or team profiles')
+        else:
+            normalized_staffing[key] = value
+    profile = normalized_staffing.get('compute_profile')
     if provider and profile and provider != ('claude' if profile == 'claude' else 'codex'):
         raise ValueError('default_staffing compute profile must match default_provider')
     return {'provider': provider, 'disposable_scratch': scratch,
             'disposable_scratch_root': str(scratch_root) if scratch_root is not None else None,
-            'staffing': dict(staffing)}
+            'staffing': normalized_staffing}
 
 
 def validate_execution(project):

@@ -12,11 +12,49 @@ from ._execution_profile import CLAUDE_BASH_GUIDANCE
 ROLE_BY_KIND = {"plan": "planning", "analyse": "investigation", "investigation": "investigation", "synthesize": "synthesis",
                 "solution": "solution", "review": "review"}
 ROLES = (*dict.fromkeys(ROLE_BY_KIND.values()), "coding")
+AGY_TIERS = {
+    'hydrogen': 'gemini-4-hydrogen-high',
+    'carbon': 'gemini-4-carbon-high',
+    'neon': 'gemini-4-neon-high',
+}
+AGY_ESCALATION_LADDER = ('hydrogen', 'carbon', 'neon')
 MEMBER_TIERS = {
     'claude': {'worker': 'sonnet', 'investigator': 'haiku', 'mechanical': 'haiku', 'expert': 'fable'},
     'codex': {'worker': 'sol', 'investigator': 'luna', 'mechanical': 'luna', 'expert': 'astra'},
+    'agy': {'worker': 'carbon', 'investigator': 'hydrogen', 'mechanical': 'hydrogen', 'expert': 'neon'},
 }
-ESCALATION_TIERS = {'claude': ('haiku', 'sonnet', 'opus'), 'codex': ('luna', 'sol', 'astra')}
+ESCALATION_TIERS = {
+    'claude': ('haiku', 'sonnet', 'opus'),
+    'codex': ('luna', 'sol', 'astra'),
+    'agy': AGY_ESCALATION_LADDER,
+}
+
+
+def agy_tier_for_model(name):
+    """Map an AGY Gemini-4 model ID or short tier alias (`hydrogen`/`carbon`/`neon`) to its tier."""
+    raw = str(name or '').strip().lower()
+    if raw in AGY_TIERS:
+        return raw
+    match = re.fullmatch(r'gemini-4-(hydrogen|carbon|neon)(?:-(?:low|medium|high|xhigh|max))?', raw)
+    return match[1] if match else None
+
+
+def resolve_agy_model(name):
+    """Expand a short AGY tier alias (`hydrogen`/`carbon`/`neon`) or preserve a concrete native model ID."""
+    if not isinstance(name, str):
+        return name
+    key = name.strip().lower()
+    return AGY_TIERS[key] if key in AGY_TIERS else name.strip()
+
+
+def agy_effort_for_model(name, default="high"):
+    """Extract the effort suffix encoded in an AGY native model ID (`gemini-4-carbon-low` -> `'low'`)."""
+    resolved = resolve_agy_model(name)
+    if isinstance(resolved, str) and "-" in resolved:
+        tail = resolved.rsplit("-", 1)[-1].lower()
+        if tail in ("low", "medium", "high", "xhigh", "max"):
+            return tail
+    return default
 
 
 def execution_evidence(coding):
@@ -105,16 +143,23 @@ def escalation(current, evidence, *, prior_findings=(), findings=(), provider_li
     if provider_limit:
         signals.append('provider_limit')
     tier = tier_for_model(current)
-    ladder = ESCALATION_TIERS.get(BACKEND.get(tier), ())
+    agy_tier = agy_tier_for_model(current) if tier is None else None
+    if agy_tier is not None:
+        tier = agy_tier
+        ladder = ESCALATION_TIERS['agy']
+    else:
+        ladder = ESCALATION_TIERS.get(BACKEND.get(tier), ())
     if not signals or tier not in ladder:
         return None
     target = ladder[min(ladder.index(tier) + 1, len(ladder) - 1)]
-    selected = model(target)
-    if target != tier and any(review_model_id(m) == selected for m in reserved_models):
-        return {'from_model': current, 'model': current, 'effort': 'high', 'signals': signals,
+    selected = AGY_TIERS[target] if agy_tier is not None else model(target)
+    if target != tier and any(review_model_id(m) == review_model_id(selected) for m in reserved_models):
+        retained_effort = agy_effort_for_model(current) if agy_tier is not None else 'high'
+        return {'from_model': current, 'model': current, 'effort': retained_effort, 'signals': signals,
                 'contradiction_matches': contradictions, 'action': 'expert_consultation_required',
                 'reason': 'The next coding tier is assigned to final review. Retain the worker and consult the expert.'}
-    return {'from_model': current, 'model': selected, 'effort': 'high', 'signals': signals,
+    target_effort = agy_effort_for_model(selected if target != tier else current) if agy_tier is not None else 'high'
+    return {'from_model': current, 'model': selected if target != tier else current, 'effort': target_effort, 'signals': signals,
             'contradiction_matches': contradictions,
             'action': 'escalate' if target != tier else 'expert_consultation_required',
             'reason': ('Measured provider limit on the selected model.' if provider_limit else
@@ -123,8 +168,9 @@ def escalation(current, evidence, *, prior_findings=(), findings=(), provider_li
 
 def review_model_id(value):
     value = value.removesuffix('[1m]')
-    if value.startswith("gemini-") and value.rsplit("-", 1)[-1] in {"low", "medium", "high", "xhigh", "max"}:
-        return value.rsplit("-", 1)[0]
+    resolved_agy = resolve_agy_model(value)
+    if isinstance(resolved_agy, str) and resolved_agy.startswith("gemini-") and resolved_agy.rsplit("-", 1)[-1] in {"low", "medium", "high", "xhigh", "max"}:
+        return resolved_agy.rsplit("-", 1)[0]
     return model(value) if value in BACKEND else value
 
 
@@ -193,7 +239,7 @@ def tier_state(prior, current, decision, *, evidence=None, findings=()):
 
 def member_roles(backend):
     """Staffing and spawn admission share one role-to-tier authority."""
-    return {role: {'model': model(tier), **({} if backend == 'claude' and role in
+    return {role: {'model': AGY_TIERS[tier] if backend == 'agy' else model(tier), **({} if backend == 'claude' and role in
             ('investigator', 'mechanical') else {'effort': 'high'})}
             for role, tier in MEMBER_TIERS[backend].items()}
 
@@ -216,6 +262,8 @@ REVIEW_PROFILES = {
     "claude": (("opus", "high"), ("sonnet", "high")),
     "opus-astra": (("opus", "high"), ("astra", "high")),
     "opus-sol": (("opus", "high"), ("sol", "high")),
+    "sonnet-astra": (("sonnet", "high"), ("astra", "high")),
+    "sonnet-sol": (("sonnet", "high"), ("sol", "high")),
 }
 
 
@@ -228,8 +276,9 @@ def missing_manager_profile(manifest):
 
 
 def named_reviewer(name):
-    if name.startswith("gemini-"):
-        return {"backend": "agy", "model": name}
+    resolved_agy = resolve_agy_model(name)
+    if isinstance(resolved_agy, str) and resolved_agy.startswith("gemini-"):
+        return {"backend": "agy", "model": resolved_agy}
     from ._model_catalogue import tier_for_model
     return {"backend": BACKEND[tier_for_model(name)], "model": model(name) if name in BACKEND else name,
             "effort": "high"}
@@ -419,6 +468,21 @@ def native_wait_config():
     }
 
 
+_AGY_EXECUTION_DISCIPLINE = (
+    "Token and tier discipline for AGY execution: "
+    "1) Subagent tiering: when delegating read-only repository search, symbol/call-site discovery, or test/log "
+    "fact gathering via invoke_subagent (e.g. research), explicitly pass a lightweight model (Model='flash' or "
+    "'flash_lite') rather than defaulting to inherit; reserve higher tiers for complex synthesis. "
+    "2) Scoped reads: inspect targeted StartLine/EndLine slices with read_file or grep_search first, and reuse "
+    "unchanged file excerpts already present in conversation context instead of re-reading whole files repeatedly. "
+    "3) Batched file edits: plan all related edits to a file together and apply them in one edit_file call "
+    "(using the Edits list for multiple hunks) rather than issuing many sequential single-hunk edit turns that "
+    "replay the full session context on every step. "
+    "4) Focused verification: run targeted unit tests on modified modules during iteration and reserve full-suite "
+    "runs for final candidate verification.\n"
+)
+
+
 def resolve_native_team(profile, *, backend="codex", managed=False):
     """Freeze native delegation guidance/settings, not a second task planner.
 
@@ -430,8 +494,9 @@ def resolve_native_team(profile, *, backend="codex", managed=False):
     if backend == "agy":
         if profile != "none":
             raise ValueError("AGY runs a single coding executor; select --team-profile none")
-        return {"profile": "none", "backend": "agy", "version": 1, "worker_capacity": 0,
-                "lead_role": "executor", "config": {}, "instructions": ""}
+        return {"profile": "none", "backend": "agy", "version": 2, "worker_capacity": 0,
+                "lead_role": "executor", "config": {}, "member_roles": member_roles("agy"),
+                "instructions": (_MANAGED_EXECUTION_GUIDANCE if managed else "") + _AGY_EXECUTION_DISCIPLINE}
     if backend == "claude":
         if profile not in {"none", "adaptive"}:
             raise ValueError("unknown Claude team profile")
@@ -761,6 +826,7 @@ def compute_kwargs(model=None, effort=None, *, backend='codex') -> dict:
     if model is None and effort is None:
         return {}
     if backend == "agy":
+        model = resolve_agy_model(model)
         if not isinstance(model, str) or not model.strip() or any(c.isspace() for c in model):
             raise ValueError("AGY requires a native model ID")
         if effort is not None and model.rsplit("-", 1)[-1] != effort:

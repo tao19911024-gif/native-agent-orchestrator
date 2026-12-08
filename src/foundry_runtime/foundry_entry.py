@@ -426,11 +426,24 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 "model": ("explicit" if a.review_profile or a.analyst_model or (a.compute_profile and not review_profile) else
                           "project" if project_staffing.get('review_profile') else "kind")}
             if coding_backend == "agy":
-                from ._compute_selection import AGY_MODEL
+                from ._compute_selection import AGY_MODEL, resolve_agy_model
                 if profile:
                     raise ValueError("AGY uses --coding-model instead of Codex or Claude compute profiles")
-                a.coding_model = a.coding_model or AGY_MODEL
-                auto_model = auto_model or a.coding_model
+                project_agy_model = project_staffing.get("agy_coding_model")
+                if a.coding_model:
+                    a.coding_model = resolve_agy_model(a.coding_model)
+                elif project_agy_model:
+                    a.coding_model = resolve_agy_model(project_agy_model)
+                    if staffing_sources is not None:
+                        staffing_sources["coding"] = "project"
+                else:
+                    a.coding_model = AGY_MODEL
+                if auto_model:
+                    auto_model = resolve_agy_model(auto_model)
+                else:
+                    auto_model = a.coding_model
+                    if project_agy_model and not getattr(a, "coding_model", None) and staffing_sources is not None:
+                        staffing_sources["correction"] = "project"
                 team_profile = getattr(a, "team_profile", None) or "none"
             else:
                 profile = profile or ("claude" if coding_backend == "claude" else

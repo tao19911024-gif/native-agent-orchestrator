@@ -12,8 +12,9 @@ import time
 
 
 def _run(argv, workspace, env):
+    timeout = 180 if len(argv) >= 3 and argv[-1] == "--yes" and argv[-3] == "init" else 30
     result = subprocess.run(argv, cwd=workspace, env=env, capture_output=True, text=True, encoding="utf-8",
-                            timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                            timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if result.returncode:
         raise ValueError(result.stderr[-1200:] or result.stdout[-1200:])
     return result.stdout
@@ -25,11 +26,12 @@ def verify(workspace, *, synced=False):
     Git status is recorded, not required clean. The graph represents working files,
     not necessarily HEAD. Coverage omissions remain explicit, never 'symbol absent'.
     """
-    deadline = time.monotonic() + 30
+    limit_seconds = 90 if synced else 30
+    deadline = time.monotonic() + limit_seconds
     def remaining():
         seconds = deadline - time.monotonic()
         if seconds <= 0:
-            raise subprocess.TimeoutExpired('codegraph content/Git verification', 30)
+            raise subprocess.TimeoutExpired('codegraph content/Git verification', limit_seconds)
         return seconds
     workspace = Path(workspace).resolve()
     with sqlite3.connect((workspace / ".codegraph/codegraph.db").as_uri() + "?mode=ro", uri=True) as db:
