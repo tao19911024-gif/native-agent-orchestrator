@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
-dependencies = ["langgraph==1.2.11", "langgraph-checkpoint-sqlite==3.1.1"]
+dependencies = []
 
 [project.urls]
 Repository = "https://github.com/tao19911024-gif/native-agent-orchestrator"
@@ -28,3 +28,9 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 foundry_runtime = ["*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "native_client: requires an installed local native CLI binary (e.g., codex or claude)",
+]
