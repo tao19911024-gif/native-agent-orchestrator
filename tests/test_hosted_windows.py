@@ -167,8 +167,9 @@ print(values['expectHeadSha'], flush=True)
 def test_pdcl_entry_uses_recorded_runtime_without_dispatch(tmp_path):
     # --help exits before business admission. --order exercises the real entry's
     # current.json selection, overridden by its existing --runtime-python pin.
-    entry = Path('D:/PDCL/command/bin/dispatch.py')
-    assert entry.is_file(), 'This installed-host integration check requires the existing PDCL entry'
+    entry = Path(os.environ.get('FOUNDRY_TEST_PDCL_ENTRY', 'D:/PDCL/command/bin/dispatch.py'))
+    if not entry.is_file():
+        pytest.skip('Installed-host integration check requires local PDCL entry (FOUNDRY_TEST_PDCL_ENTRY)')
     directory = tmp_path / 'launch'
     try:
         hosted.submit(directory, ['--runtime-python', sys.executable,
