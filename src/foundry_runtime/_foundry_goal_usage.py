@@ -424,10 +424,94 @@ def round_reports(rounds):
                     row[kind]["by_backend"] = view["by_backend"]
             if "team_execution" in usage:
                 row["team_execution"] = usage["team_execution"]
+            if "tier_observation" in usage:
+                row["tier_observation"] = usage["tier_observation"]
+            elif "tier_observation" in retained:
+                row["tier_observation"] = retained["tier_observation"]
         except Exception as exc:
             row["usage_unavailable"] = _unknown(exc)
         rows.append(row)
     return rows
+
+
+def observe_tier_decision(manifest, outcome=None):
+    """Project a round's requested coding tier, escalation trigger, and round verdict for `usage.json`."""
+    if not isinstance(manifest, dict):
+        return None
+    requested_coding = (manifest.get("requested_compute") or {}).get("coding")
+    if not isinstance(requested_coding, dict) or not requested_coding.get("model"):
+        return None
+    from ._compute_selection import agy_tier_for_model
+    from ._model_catalogue import tier_for_model
+
+    backend = requested_coding.get("backend")
+    selected_model = requested_coding.get("model")
+    tier = agy_tier_for_model(selected_model) if backend == "agy" else tier_for_model(selected_model)
+    staffing = manifest.get("task_staffing") or {}
+    agy_policy = staffing.get("agy_tier_policy") or {}
+    baseline_sel = staffing.get("agy_baseline_selection") or {}
+    exec_dec = manifest.get("execution_decision") or {}
+    tier_esc = exec_dec.get("tier_escalation") if isinstance(exec_dec.get("tier_escalation"), dict) else None
+    tier_rst = exec_dec.get("tier_reset") if isinstance(exec_dec.get("tier_reset"), dict) else None
+
+    from_model = None
+    escalation_signals = []
+    if tier_esc and tier_esc.get("action") == "escalate" and tier_esc.get("model") == selected_model:
+        selection_source = "tier_escalation"
+        trigger = tier_esc.get("trigger") or "escalation"
+        escalation_signals = list(tier_esc.get("signals") or [])
+        reason = tier_esc.get("reason")
+        from_model = tier_esc.get("from_model")
+    elif tier_rst and tier_rst.get("model") == selected_model:
+        selection_source = "tier_reset"
+        trigger = "return_to_baseline"
+        reason = tier_rst.get("reason")
+    elif (
+        (manifest.get("delivery_context") or {}).get("mode") == "amendment"
+        and isinstance(exec_dec.get("correction"), dict)
+        and exec_dec["correction"].get("model_action") == "expert"
+        and (not baseline_sel.get("model") or baseline_sel.get("model") != selected_model)
+    ):
+        selection_source = ((staffing.get("sources") or {}).get("correction") or "explicit")
+        trigger = "correction_model_override"
+        reason = exec_dec["correction"].get("reason")
+    else:
+        matched_baseline = baseline_sel if (not baseline_sel.get("model") or baseline_sel.get("model") == selected_model) else {}
+        selection_source = (
+            matched_baseline.get("source")
+            or (staffing.get("sources") or {}).get("coding")
+            or (exec_dec.get("compute") or {}).get("source")
+            or "default"
+        )
+        trigger = matched_baseline.get("trigger") or f"baseline:{selection_source}"
+        reason = (exec_dec.get("compute") or {}).get("reason")
+
+    reviews = outcome.get("reviews") if isinstance(outcome, dict) and isinstance(outcome.get("reviews"), list) else []
+    verdicts = [r.get("verdict") for r in reviews if isinstance(r, dict) and r.get("verdict")]
+    reviewer_guidance = [
+        r["correction_guidance"]
+        for r in reviews
+        if isinstance(r, dict) and isinstance(r.get("correction_guidance"), dict)
+    ]
+    return {
+        "backend": backend,
+        "model": selected_model,
+        **({"effort": requested_coding["effort"]} if requested_coding.get("effort") is not None else {}),
+        "tier": tier,
+        "task_kind": staffing.get("kind"),
+        "mode": (manifest.get("delivery_context") or {}).get("mode"),
+        "selection_source": selection_source,
+        "trigger": trigger,
+        **({"from_model": from_model} if from_model else {}),
+        **({"escalation_signals": escalation_signals} if escalation_signals else {}),
+        **({"reason": reason} if reason else {}),
+        **({"ranking_source": agy_policy["ranking_source"]} if agy_policy.get("ranking_source") else {}),
+        "round_outcome": {
+            "status": outcome.get("status") if isinstance(outcome, dict) else None,
+            "review_verdicts": verdicts,
+            **({"reviewer_guidance": reviewer_guidance} if reviewer_guidance else {}),
+        },
+    }
 
 
 def delivery_report(outcome, usage, context=None):
@@ -444,6 +528,8 @@ def delivery_report(outcome, usage, context=None):
             report[kind]["by_backend"] = view["by_backend"]
     if "team_execution" in usage:
         report["team_execution"] = usage["team_execution"]
+    if "tier_observation" in usage:
+        report["tier_observation"] = usage["tier_observation"]
     return report
 
 
@@ -725,6 +811,8 @@ def task_report(paths, *, since=None):
         if not current_experts:
             collect_experts(usage.get('expert_consultations', []))
         row["usage_reference"] = usage_ref
+        if isinstance(usage.get("tier_observation"), dict):
+            row["tier_observation"] = usage["tier_observation"]
         view = usage.get("coding", {})
         local = _coding_observations(
             [(call["phase"], call["observation"]) for call in view.get("observations", [])],
@@ -892,6 +980,13 @@ def task_report(paths, *, since=None):
             rounds = outcome.get("rounds")
             if isinstance(rounds, list):
                 row["kind"] = "automatic_root"
+                if isinstance(outcome.get("task_usage"), dict):
+                    try:
+                        root_usage = read(outcome["task_usage"])
+                        if isinstance(root_usage.get("tier_decisions"), list):
+                            row["tier_decisions"] = root_usage["tier_decisions"]
+                    except Exception:
+                        pass
                 for record in rounds:
                     try:
                         enqueue(record["outcome"], ref, "round")

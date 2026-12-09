@@ -12,30 +12,32 @@ from ._execution_profile import CLAUDE_BASH_GUIDANCE
 ROLE_BY_KIND = {"plan": "planning", "analyse": "investigation", "investigation": "investigation", "synthesize": "synthesis",
                 "solution": "solution", "review": "review"}
 ROLES = (*dict.fromkeys(ROLE_BY_KIND.values()), "coding")
+# Unordered short-name CLI aliases for AGY Gemini 4 models; never a capability ranking.
+# Ordered tier ladders, role mappings, and task-kind baselines come exclusively from
+# operator/project configuration (`agy_tier_policy`) with a cited `ranking_source`.
 AGY_TIERS = {
     'hydrogen': 'gemini-4-hydrogen-high',
-    'carbon': 'gemini-4-carbon-high',
     'neon': 'gemini-4-neon-high',
+    'carbon': 'gemini-4-carbon-high',
+    'argon': 'gemini-4-argon-high',
 }
-AGY_ESCALATION_LADDER = ('hydrogen', 'carbon', 'neon')
 MEMBER_TIERS = {
     'claude': {'worker': 'sonnet', 'investigator': 'haiku', 'mechanical': 'haiku', 'expert': 'fable'},
     'codex': {'worker': 'sol', 'investigator': 'luna', 'mechanical': 'luna', 'expert': 'astra'},
-    'agy': {'worker': 'carbon', 'investigator': 'hydrogen', 'mechanical': 'hydrogen', 'expert': 'neon'},
 }
 ESCALATION_TIERS = {
     'claude': ('haiku', 'sonnet', 'opus'),
     'codex': ('luna', 'sol', 'astra'),
-    'agy': AGY_ESCALATION_LADDER,
 }
+_AGY_MEMBER_ROLE_KEYS = frozenset({'worker', 'investigator', 'mechanical', 'expert'})
 
 
 def agy_tier_for_model(name):
-    """Map an AGY Gemini-4 model ID or short tier alias (`hydrogen`/`carbon`/`neon`) to its tier."""
+    """Map an AGY Gemini-4 model ID or short tier alias (`hydrogen`/`neon`/`carbon`/`argon`) to its alias."""
     raw = str(name or '').strip().lower()
     if raw in AGY_TIERS:
         return raw
-    match = re.fullmatch(r'gemini-4-(hydrogen|carbon|neon)(?:-(?:low|medium|high|xhigh|max))?', raw)
+    match = re.fullmatch(r'gemini-4-(hydrogen|neon|carbon|argon)(?:-(?:low|medium|high|xhigh|max))?', raw)
     return match[1] if match else None
 
 
@@ -47,7 +49,7 @@ def resolve_agy_model(name):
     return AGY_TIERS[key] if key in AGY_TIERS else name.strip()
 
 
-def agy_effort_for_model(name, default="high"):
+def agy_effort_for_model(name, default=None):
     """Extract the effort suffix encoded in an AGY native model ID (`gemini-4-carbon-low` -> `'low'`)."""
     resolved = resolve_agy_model(name)
     if isinstance(resolved, str) and "-" in resolved:
@@ -143,27 +145,232 @@ def escalation(current, evidence, *, prior_findings=(), findings=(), provider_li
     if provider_limit:
         signals.append('provider_limit')
     tier = tier_for_model(current)
-    agy_tier = agy_tier_for_model(current) if tier is None else None
-    if agy_tier is not None:
-        tier = agy_tier
-        ladder = ESCALATION_TIERS['agy']
-    else:
-        ladder = ESCALATION_TIERS.get(BACKEND.get(tier), ())
+    ladder = ESCALATION_TIERS.get(BACKEND.get(tier), ())
     if not signals or tier not in ladder:
         return None
     target = ladder[min(ladder.index(tier) + 1, len(ladder) - 1)]
-    selected = AGY_TIERS[target] if agy_tier is not None else model(target)
+    selected = model(target)
     if target != tier and any(review_model_id(m) == review_model_id(selected) for m in reserved_models):
-        retained_effort = agy_effort_for_model(current) if agy_tier is not None else 'high'
-        return {'from_model': current, 'model': current, 'effort': retained_effort, 'signals': signals,
+        return {'from_model': current, 'model': current, 'effort': 'high', 'signals': signals,
                 'contradiction_matches': contradictions, 'action': 'expert_consultation_required',
                 'reason': 'The next coding tier is assigned to final review. Retain the worker and consult the expert.'}
-    target_effort = agy_effort_for_model(selected if target != tier else current) if agy_tier is not None else 'high'
-    return {'from_model': current, 'model': selected if target != tier else current, 'effort': target_effort, 'signals': signals,
+    return {'from_model': current, 'model': selected if target != tier else current, 'effort': 'high', 'signals': signals,
             'contradiction_matches': contradictions,
             'action': 'escalate' if target != tier else 'expert_consultation_required',
             'reason': ('Measured provider limit on the selected model.' if provider_limit else
                        'Repeated named assertion, blocking finding, or reviewer-identified evidence contradiction; infrastructure failures are excluded.')}
+
+
+def validate_agy_tier_policy(policy):
+    """Validate and normalize an explicit project/operator AGY tier policy.
+
+    Foundry ships no built-in AGY tier ranking. Any escalation ladder of 2+ models
+    must cite a non-empty `ranking_source` string.
+    """
+    if policy is None:
+        return None
+    if not isinstance(policy, dict):
+        raise ValueError('agy_tier_policy must be a JSON object')
+    allowed = {'ladder', 'ranking_source', 'roles', 'baseline_by_task_kind'}
+    unknown = set(policy) - allowed
+    if unknown:
+        raise ValueError('unknown agy_tier_policy keys: ' + ', '.join(sorted(unknown)))
+    normalized = {}
+    if 'ranking_source' in policy and policy['ranking_source'] is not None:
+        if not isinstance(policy['ranking_source'], str) or not policy['ranking_source'].strip():
+            raise ValueError('agy_tier_policy.ranking_source must be a non-empty string')
+        normalized['ranking_source'] = policy['ranking_source'].strip()
+    if 'ladder' in policy and policy['ladder'] is not None:
+        raw_ladder = policy['ladder']
+        if not isinstance(raw_ladder, (list, tuple)) or any(
+                not isinstance(item, str) or not item.strip() for item in raw_ladder):
+            raise ValueError('agy_tier_policy.ladder must be a list of AGY model IDs or aliases')
+        resolved_ladder = []
+        seen_ids = set()
+        for item in raw_ladder:
+            resolved_item = resolve_agy_model(item)
+            compute_kwargs(resolved_item, None, backend='agy')
+            canonical = review_model_id(resolved_item)
+            if canonical in seen_ids:
+                raise ValueError('agy_tier_policy.ladder must not repeat the same model tier: ' + str(item))
+            seen_ids.add(canonical)
+            resolved_ladder.append(resolved_item)
+        if len(resolved_ladder) >= 2 and not normalized.get('ranking_source'):
+            raise ValueError('agy_tier_policy.ladder with 2+ tiers requires a non-empty ranking_source')
+        normalized['ladder'] = resolved_ladder
+    if 'roles' in policy and policy['roles'] is not None:
+        raw_roles = policy['roles']
+        if not isinstance(raw_roles, dict) or (set(raw_roles) - _AGY_MEMBER_ROLE_KEYS):
+            raise ValueError('agy_tier_policy.roles keys must be a subset of worker, investigator, mechanical, expert')
+        resolved_roles = {}
+        for role_name, model_name in raw_roles.items():
+            if not isinstance(model_name, str) or not model_name.strip():
+                raise ValueError(f'agy_tier_policy.roles.{role_name} must be a non-empty AGY model ID or alias')
+            resolved_item = resolve_agy_model(model_name)
+            compute_kwargs(resolved_item, None, backend='agy')
+            resolved_roles[role_name] = resolved_item
+        normalized['roles'] = resolved_roles
+    if 'baseline_by_task_kind' in policy and policy['baseline_by_task_kind'] is not None:
+        raw_baselines = policy['baseline_by_task_kind']
+        if not isinstance(raw_baselines, dict) or (set(raw_baselines) - set(TASK_KINDS)):
+            raise ValueError('agy_tier_policy.baseline_by_task_kind keys must be supported task kinds')
+        resolved_baselines = {}
+        for kind_name, model_name in raw_baselines.items():
+            if not isinstance(model_name, str) or not model_name.strip():
+                raise ValueError(f'agy_tier_policy.baseline_by_task_kind.{kind_name} must be a non-empty AGY model ID or alias')
+            resolved_item = resolve_agy_model(model_name)
+            compute_kwargs(resolved_item, None, backend='agy')
+            resolved_baselines[kind_name] = resolved_item
+        normalized['baseline_by_task_kind'] = resolved_baselines
+    return normalized
+
+
+def agy_member_roles(policy=None):
+    """Project configured AGY role hints; returns `{}` when unconfigured."""
+    validated = validate_agy_tier_policy(policy)
+    if not validated or not validated.get('roles'):
+        return {}
+    return {
+        role: {
+            'model': resolved_model,
+            **({'effort': effort} if (effort := agy_effort_for_model(resolved_model)) is not None else {}),
+        }
+        for role, resolved_model in validated['roles'].items()
+    }
+
+
+def agy_reviewer_escalation(current, reviews, policy, *, prior_reviews=(), reserved_models=(), provider_limit=False):
+    """Escalate one step up a configured AGY ladder only on reviewer-diagnosed implementation/reasoning failures.
+
+    Never escalates without an explicitly configured ladder, on quota/provider limits,
+    on single-round test failures without reviewer diagnosis, or when reviewers diagnose
+    specification/design/delivery/environment causes.
+    """
+    if provider_limit or not current or not reviews or not policy:
+        return None
+    validated = validate_agy_tier_policy(policy)
+    ladder = (validated or {}).get('ladder') or []
+    if len(ladder) < 2:
+        return None
+    current_resolved = resolve_agy_model(current)
+    current_id = review_model_id(current_resolved)
+    ladder_ids = [review_model_id(item) for item in ladder]
+    if current_id not in ladder_ids:
+        return None
+
+    blocking_reviews = [
+        r for r in reviews
+        if isinstance(r, dict) and (
+            r.get('verdict') == 'BLOCK'
+            or any(isinstance(f, dict) and f.get('severity') in ('P0', 'P1') for f in (r.get('findings') or []))
+        )
+    ]
+    if not blocking_reviews:
+        return None
+
+    guidances = [
+        r['correction_guidance']
+        for r in blocking_reviews
+        if isinstance(r.get('correction_guidance'), dict)
+    ]
+    if not guidances:
+        return None
+
+    non_capability_causes = {'specification', 'design', 'environment', 'test_setup', 'operator_decision', 'ambiguous_requirement'}
+    if any(g.get('cause') in non_capability_causes for g in guidances):
+        return None
+
+    capability_reviews = [
+        r for r in blocking_reviews
+        if isinstance(r.get('correction_guidance'), dict)
+        and r['correction_guidance'].get('cause') in ('implementation', 'reasoning')
+    ]
+    capability_guidances = [r['correction_guidance'] for r in capability_reviews]
+    if not capability_guidances:
+        return None
+
+    explicit_escalation = any(g.get('model') in ('expert', 'escalate') for g in capability_guidances)
+
+    def _blocking_finding_keys(review_rows):
+        out = set()
+        for rev in (review_rows or ()):
+            if not isinstance(rev, dict):
+                continue
+            for finding in (rev.get('findings') or ()):
+                if (isinstance(finding, dict) and finding.get('severity') in ('P0', 'P1')
+                        and isinstance(finding.get('file'), str) and isinstance(finding.get('summary'), str)):
+                    out.add((finding['file'], finding['summary'].strip()))
+        return out
+
+    recurring_keys = sorted(_blocking_finding_keys(prior_reviews) & _blocking_finding_keys(capability_reviews))
+    if not explicit_escalation and not recurring_keys:
+        return None
+
+    signals = []
+    if explicit_escalation:
+        for g in capability_guidances:
+            if g.get('model') in ('expert', 'escalate'):
+                signals.append(f"reviewer_guidance:{g.get('cause')}:{g.get('model')}")
+    for file_path, summary in recurring_keys:
+        signals.append(f"finding:{file_path}:{summary}")
+
+    trigger = 'reviewer_guidance' if explicit_escalation else 'recurring_finding_with_reviewer_diagnosis'
+    reviewer_causes = sorted({g.get('cause') for g in capability_guidances if isinstance(g.get('cause'), str)})
+    ranking_source = validated.get('ranking_source')
+
+    idx = ladder_ids.index(current_id)
+    if idx >= len(ladder) - 1:
+        return {
+            'from_model': current_resolved,
+            'model': current_resolved,
+            'effort': agy_effort_for_model(current_resolved),
+            'signals': signals,
+            'trigger': trigger,
+            'reviewer_causes': reviewer_causes,
+            'ranking_source': ranking_source,
+            'action': 'expert_consultation_required',
+            'reason': 'Configured AGY tier ladder is already at its top tier after reviewer-diagnosed implementation/reasoning failure.',
+        }
+
+    selected = ladder[idx + 1]
+    if any(review_model_id(m) == review_model_id(selected) for m in reserved_models):
+        return {
+            'from_model': current_resolved,
+            'model': current_resolved,
+            'effort': agy_effort_for_model(current_resolved),
+            'signals': signals,
+            'trigger': trigger,
+            'reviewer_causes': reviewer_causes,
+            'ranking_source': ranking_source,
+            'action': 'expert_consultation_required',
+            'reason': 'The next configured AGY coding tier is assigned to final review. Retain the worker and consult the expert.',
+        }
+
+    return {
+        'from_model': current_resolved,
+        'model': selected,
+        'effort': agy_effort_for_model(selected),
+        'signals': signals,
+        'trigger': trigger,
+        'reviewer_causes': reviewer_causes,
+        'ranking_source': ranking_source,
+        'action': 'escalate',
+        'reason': (
+            'Independent reviewer correction_guidance attributed the blocking defect to implementation/reasoning and requested escalation.'
+            if explicit_escalation else
+            'Blocking finding recurred across review rounds while independent reviewers attributed the cause to implementation/reasoning.'
+        ),
+    }
+
+
+def agy_tier_state(prior, baseline, decision):
+    """Sticky AGY escalation projection: retain an escalated tier until the goal finishes."""
+    saved = dict(prior or {})
+    saved.pop('tier_reset', None)
+    if decision:
+        saved.setdefault('tier_baseline', dict(baseline))
+        saved['tier_escalation'] = decision
+    return saved
 
 
 def review_model_id(value):
@@ -239,7 +446,7 @@ def tier_state(prior, current, decision, *, evidence=None, findings=()):
 
 def member_roles(backend):
     """Staffing and spawn admission share one role-to-tier authority."""
-    return {role: {'model': AGY_TIERS[tier] if backend == 'agy' else model(tier), **({} if backend == 'claude' and role in
+    return {role: {'model': model(tier), **({} if backend == 'claude' and role in
             ('investigator', 'mechanical') else {'effort': 'high'})}
             for role, tier in MEMBER_TIERS[backend].items()}
 
@@ -483,7 +690,7 @@ _AGY_EXECUTION_DISCIPLINE = (
 )
 
 
-def resolve_native_team(profile, *, backend="codex", managed=False):
+def resolve_native_team(profile, *, backend="codex", managed=False, agy_tier_policy=None):
     """Freeze native delegation guidance/settings, not a second task planner.
 
     Codex 0.153.4: agents capacity excludes the root; V2 capacity includes it.
@@ -495,7 +702,7 @@ def resolve_native_team(profile, *, backend="codex", managed=False):
         if profile != "none":
             raise ValueError("AGY runs a single coding executor; select --team-profile none")
         return {"profile": "none", "backend": "agy", "version": 2, "worker_capacity": 0,
-                "lead_role": "executor", "config": {}, "member_roles": member_roles("agy"),
+                "lead_role": "executor", "config": {}, "member_roles": agy_member_roles(agy_tier_policy),
                 "instructions": (_MANAGED_EXECUTION_GUIDANCE if managed else "") + _AGY_EXECUTION_DISCIPLINE}
     if backend == "claude":
         if profile not in {"none", "adaptive"}:

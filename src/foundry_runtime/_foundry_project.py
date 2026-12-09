@@ -63,12 +63,16 @@ def load(path):
         raise ValueError('default_provider must be codex or claude')
     if 'default_disposable_scratch' in value and type(value['default_disposable_scratch']) is not bool:
         raise ValueError('default_disposable_scratch must be a boolean')
-    if 'default_staffing' in value or 'default_disposable_scratch_root' in value:
+    if 'agy_tier_policy' in value:
+        from ._compute_selection import validate_agy_tier_policy
+        validate_agy_tier_policy(value['agy_tier_policy'])
+    if 'default_staffing' in value or 'default_disposable_scratch_root' in value or 'agy_tier_policy' in value:
         from types import SimpleNamespace
         from ._project_execution import goal_defaults
         goal_defaults(SimpleNamespace(default_staffing=value.get('default_staffing', {}),
                                       default_provider=value.get('default_provider'),
-                                      default_disposable_scratch_root=value.get('default_disposable_scratch_root')))
+                                      default_disposable_scratch_root=value.get('default_disposable_scratch_root'),
+                                      agy_tier_policy=value.get('agy_tier_policy')))
     return value
 
 

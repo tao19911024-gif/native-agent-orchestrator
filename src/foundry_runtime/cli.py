@@ -198,6 +198,7 @@ def _selected_main(owner, a, ap, project, project_adapter):
     if not new_goal:
         defaults = {}
     a.project_default_staffing = defaults.get('staffing', {})
+    a.project_agy_tier_policy = defaults.get('agy_tier_policy')
     from ._model_catalogue import BACKEND, tier_for_model
     model_provider = BACKEND.get(tier_for_model(a.coding_model or a.auto_amend_model))
     profile_provider = 'claude' if a.compute_profile == 'claude' else 'codex' if a.compute_profile else None

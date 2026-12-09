@@ -7,7 +7,6 @@ It must never import from higher orchestration (`goal`, `cli`) layers.
 from __future__ import annotations
 
 from .._compute_selection import (
-    AGY_ESCALATION_LADDER,
     AGY_MODEL,
     AGY_TIERS,
     DEFAULT_GOAL_PROFILE,
@@ -18,7 +17,11 @@ from .._compute_selection import (
     MEMBER_TIERS,
     REVIEW_PROFILES,
     TASK_KINDS,
+    agy_effort_for_model,
+    agy_member_roles,
+    agy_reviewer_escalation,
     agy_tier_for_model,
+    agy_tier_state,
     backend_for_launcher,
     coding_review_conflict,
     compute_for_kind,
@@ -40,6 +43,7 @@ from .._compute_selection import (
     team_kwargs,
     team_prompt,
     tier_state,
+    validate_agy_tier_policy,
 )
 from .._model_catalogue import (
     BACKEND,
@@ -54,7 +58,6 @@ from .._model_catalogue import (
 )
 
 __all__ = [
-    "AGY_ESCALATION_LADDER",
     "AGY_MODEL",
     "AGY_TIERS",
     "BACKEND",
@@ -68,7 +71,11 @@ __all__ = [
     "SNAPSHOT",
     "SNAPSHOT_DATE",
     "TASK_KINDS",
+    "agy_effort_for_model",
+    "agy_member_roles",
+    "agy_reviewer_escalation",
     "agy_tier_for_model",
+    "agy_tier_state",
     "backend_for_launcher",
     "catalogue_scope",
     "codex_models",
@@ -96,4 +103,5 @@ __all__ = [
     "team_prompt",
     "tier_for_model",
     "tier_state",
+    "validate_agy_tier_policy",
 ]

@@ -601,7 +601,7 @@ def _execute_with_config(cfg: GoalRunConfig):
                             break
                         phase = 'coding'
                     from . import _foundry_manager
-                    if ((compute_assignment or {}).get('profile_version', 0) >= 5 or coding_backend == 'agy') and manifest.get('manager_phase') != 'delegation_ready':
+                    if (compute_assignment or {}).get('profile_version', 0) >= 5 and coding_backend != 'agy' and manifest.get('manager_phase') != 'delegation_ready':
                         from ._compute_selection import execution_evidence, escalation
                         tier = escalation((coding_compute or {}).get('model'), execution_evidence(coding),
                             reserved_models=reserved_review_models(task_staffing, compute_assignment, reviewers, manager_state))
@@ -706,7 +706,7 @@ def _execute_with_config(cfg: GoalRunConfig):
                     # the exact completed manager decision remains resumable.
                     authority.require_task(tag, tree, mode='resume')
                 reserved = reserved_review_models(task_staffing, compute_assignment, reviewers, manager_state)
-                if coding and manager_state is not None and ((compute_assignment or {}).get('profile_version', 0) >= 5 or coding_backend == 'agy'):
+                if coding and manager_state is not None and (compute_assignment or {}).get('profile_version', 0) >= 5 and coding_backend != 'agy':
                     from ._compute_selection import execution_evidence, escalation, tier_state
                     observed = execution_evidence(coding)
                     decision = escalation((coding_compute or {}).get('model'), observed, reserved_models=reserved)

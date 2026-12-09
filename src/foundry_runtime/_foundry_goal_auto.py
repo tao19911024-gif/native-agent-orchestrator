@@ -61,9 +61,41 @@ def correction_options(options, correction):
     options = dict(options)
     assignment = options.get("compute_assignment") or {}
     decisions = options.get('execution_decision') or {}
-    decision = decisions.get('tier_escalation') or decisions.get('tier_reset')
     is_agy = backend_for_launcher(options.get("coding_launcher")) == "agy"
-    if (assignment.get('profile_version', 0) >= 5 or is_agy) and decision:
+    if is_agy:
+        decision = decisions.get('tier_escalation')
+        if decision:
+            pair = {'model': decision['model'], 'effort': decision.get('effort')}
+            if options.get('role_compute'):
+                policy = options['role_compute']
+                options['role_compute'] = {**policy, 'roles': {**policy['roles'],
+                    'coding': {**policy['roles']['coding'], **pair}}}
+                return options
+            return {**options, 'coding_model': pair['model'], 'coding_effort': pair['effort']}
+        current_coding = (
+            ((options.get('role_compute') or {}).get('roles') or {}).get('coding', {}).get('model')
+            or options.get('coding_model')
+        )
+        explicit_auto = (
+            ((options.get('task_staffing') or {}).get('sources') or {}).get('correction') == 'explicit'
+            or (
+                options.get('task_staffing') is None
+                and isinstance(correction, dict)
+                and bool(correction.get('model'))
+                and correction.get('model') != current_coding
+            )
+        )
+        if not explicit_auto:
+            options['execution_decision'] = {
+                **decisions,
+                'correction': {
+                    'model_action': 'retain',
+                    'reason': 'Retain current AGY coding tier; no reviewer-diagnosed tier escalation triggered.',
+                },
+            }
+            return options
+    decision = decisions.get('tier_escalation') or decisions.get('tier_reset')
+    if assignment.get('profile_version', 0) >= 5 and decision:
         pair = {'model': decision['model'], 'effort': decision['effort']}
         if options.get('role_compute'):
             policy = options['role_compute']
@@ -125,7 +157,27 @@ def round_record(owner, folder):
 
 def finish(owner, root, manifest, result):
     """Publish the same terminal view after normal execution or review recovery."""
+    esc_by_round = {}
+    for esc in manifest.get("tier_escalations", []):
+        if isinstance(esc, dict) and isinstance(esc.get("after_round"), int):
+            esc_by_round[esc["after_round"]] = {k: v for k, v in esc.items() if k != "after_round"}
+    tier_decisions = []
+    for idx, round_ref in enumerate(manifest["rounds"]):
+        entry = {"round": idx}
+        if "usage" in round_ref:
+            try:
+                round_usage = json.loads(goal_usage._reference(round_ref["usage"]))
+                if isinstance(round_usage.get("tier_observation"), dict):
+                    entry.update(round_usage["tier_observation"])
+            except Exception:
+                pass
+        if idx in esc_by_round:
+            entry["escalation_after_round"] = esc_by_round[idx]
+        if len(entry) > 1:
+            tier_decisions.append(entry)
     usage = {"schema_version": 1, "mode": "auto-amend", "rounds": manifest["rounds"],
+             **({"tier_decisions": tier_decisions} if tier_decisions else {}),
+             **({"tier_escalations": list(manifest["tier_escalations"])} if manifest.get("tier_escalations") else {}),
              "usage_scope": "per-round references, not a cumulative or full-account total"}
     owner._write(root / "usage.json", usage)
     result = {**result, "rounds": manifest["rounds"], "task_usage": owner._fact(root / "usage.json")}
@@ -224,24 +276,61 @@ def run_owned(owner, order, evidence_dir, executable, correction, options):
                 "outcome": rounds[-1]["outcome"], "result": result}])[-2:]
             promoted = False
             is_agy = backend_for_launcher(options.get('coding_launcher')) == 'agy'
-            if (options.get('compute_assignment') or {}).get('profile_version', 0) >= 5 or is_agy:
-                from ._compute_selection import agy_effort_for_model, escalation, tier_state
+            if is_agy:
+                from ._compute_selection import agy_effort_for_model, agy_reviewer_escalation, agy_tier_state
+                from ._foundry_goal_transitions import reserved_review_models
+                agy_policy = (child_manifest.get('task_staffing') or options.get('task_staffing') or {}).get('agy_tier_policy')
+                current = (
+                    (child_manifest.get('requested_compute', {}).get('coding') or {}).get('model')
+                    or options.get('coding_model')
+                    or (options.get('role_compute') or {}).get('roles', {}).get('coding', {}).get('model')
+                )
+                previous_reviews = block_window[0]['result'].get('reviews', ()) if len(block_window) == 2 else ()
+                decision = agy_reviewer_escalation(
+                    current,
+                    result.get('reviews', ()),
+                    agy_policy,
+                    prior_reviews=previous_reviews,
+                    reserved_models=reserved_review_models(
+                        options.get('task_staffing'), options.get('compute_assignment'),
+                        options.get('reviewers'), options.get('manager_state'),
+                    ),
+                )
+                if decision:
+                    baseline = {
+                        'model': current,
+                        'effort': (
+                            (child_manifest.get('requested_compute', {}).get('coding') or {}).get('effort')
+                            or options.get('coding_effort')
+                            or agy_effort_for_model(current)
+                        ),
+                    }
+                    options['execution_decision'] = agy_tier_state(options.get('execution_decision'), baseline, decision)
+                    previous_decisions = manifest.setdefault('tier_escalations', [])
+                    fresh_consultation = not any(
+                        d['action'] == decision['action'] and d['from_model'] == decision['from_model']
+                        and d['signals'] == decision['signals'] for d in previous_decisions
+                    )
+                    manifest.setdefault('tier_escalations', []).append({'after_round': len(rounds) - 1, **decision})
+                    promoted = True if decision['action'] == 'escalate' else fresh_consultation
+                elif (options.get('execution_decision') or {}).get('tier_escalation'):
+                    options['execution_decision'] = agy_tier_state(options['execution_decision'], {}, None)
+            elif (options.get('compute_assignment') or {}).get('profile_version', 0) >= 5:
+                from ._compute_selection import escalation, tier_state
                 from ._foundry_goal_transitions import reserved_review_models
                 current = (child_manifest.get('requested_compute', {}).get('coding') or {}).get('model') or options.get('coding_model') or (options.get('role_compute') or {}).get('roles', {}).get('coding', {}).get('model')
                 findings = [f for r in result['reviews'] for f in r['findings']]
                 previous = [f for r in block_window[0]['result']['reviews'] for f in r['findings']] if len(block_window) == 2 else []
-                # The manager compares recurring findings in the retained candidate history for native team delegates;
-                # single-executor AGY CLI `--model` upgrades are owned by Foundry across auto-amend rounds.
-                manager_assesses_recurrence = (options.get('manager_state') or {}).get('review_convergence') == 2 and not is_agy
+                # The manager compares recurring findings in the retained candidate history for native team delegates.
+                manager_assesses_recurrence = (options.get('manager_state') or {}).get('review_convergence') == 2
                 decision = escalation(current, result.get('implementation_evidence', {}),
                                       prior_findings=() if manager_assesses_recurrence else previous,
                                       findings=findings, reserved_models=reserved_review_models(
                                           options.get('task_staffing'), options.get('compute_assignment'),
                                           options.get('reviewers'), options.get('manager_state')))
                 if decision:
-                    default_effort = agy_effort_for_model(current) if is_agy else 'high'
                     baseline = {'model': current,
-                        'effort': (child_manifest.get('requested_compute', {}).get('coding') or {}).get('effort') or options.get('coding_effort') or default_effort}
+                        'effort': (child_manifest.get('requested_compute', {}).get('coding') or {}).get('effort') or options.get('coding_effort') or 'high'}
                     options['execution_decision'] = tier_state(options.get('execution_decision'), baseline, decision)
                     previous_decisions = manifest.setdefault('tier_escalations', [])
                     fresh_consultation = not any(d['action'] == decision['action'] and d['from_model'] == decision['from_model']

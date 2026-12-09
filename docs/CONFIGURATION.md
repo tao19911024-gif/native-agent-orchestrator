@@ -19,6 +19,7 @@ execution before starting a task, and inspect it with `--foundry-project check`.
 | `default_provider` | Optional `claude` or `codex` coding default for new Foundry goals |
 | `default_disposable_scratch` | Optional boolean enabling registered disposable storage for new goals; omitted defaults to `false` |
 | `default_disposable_scratch_root` | Optional absolute directory for registered scratch, with one child per run ID |
+| `agy_tier_policy` | Optional Antigravity (`agy`) ordered tier ladder, `ranking_source` provenance, role hints, and `baseline_by_task_kind` map |
 | `history_roots` | Optional directory references used by historical recovery discovery |
 
 Registration selects `AGENTS.md` when present. Repeat `--project-rule` to choose
@@ -275,8 +276,45 @@ profile or explicit assignment. Native clients own their
 authentication and account configuration.
 
 Use `--launcher agy` to assign coding to the signed-in Antigravity CLI. A new
-goal uses a single Gemini executor and defaults to `gemini-4-neon-high`.
-Select another ID from `agy models` with `--coding-model`. Admission, manager
+goal uses a single Gemini executor and defaults to `gemini-4-neon-high` unless
+overridden by `--coding-model`, `agy_tier_policy.baseline_by_task_kind`, or
+`default_staffing.agy_coding_model`. Short aliases (`hydrogen`, `neon`,
+`carbon`, `argon`) expand to `gemini-4-<alias>-high` without implying a built-in
+capability ranking. To enable task-kind baselines and reviewer-guided escalation
+without touching frozen worktree descriptor hashes, configure `agy_tier_policy`
+in `<git_common_dir>/pdcl-dispatch/launch-defaults.json` (or in a new descriptor):
+
+```json
+{
+  "agy_tier_policy": {
+    "ladder": ["hydrogen", "neon", "carbon"],
+    "ranking_source": "Google Antigravity / Gemini 4 official model documentation: Hydrogen (rapid execution) < Neon (coding sweet-spot) < Carbon (frontier heavy-reasoning)",
+    "roles": {
+      "investigator": "hydrogen",
+      "mechanical": "hydrogen",
+      "worker": "neon",
+      "expert": "carbon"
+    },
+    "baseline_by_task_kind": {
+      "small": "neon",
+      "cross-module": "carbon",
+      "ui-live": "carbon"
+    }
+  }
+}
+```
+
+Any `ladder` with two or more models requires a non-empty `ranking_source`
+provenance string; without a configured ladder, Foundry performs zero automatic
+AGY tier escalation. When configured, automatic correction rounds escalate one
+step up `ladder` only when blocking independent reviews carry
+`correction_guidance` attributing `cause` to `implementation` or `reasoning`
+(either requesting stronger model capability or when the same blocking finding
+recurs across rounds under an implementation/reasoning diagnosis). Quota limits,
+single-round test failures, and specification/design/delivery findings never
+trigger AGY tier escalation, and an escalated AGY tier remains sticky until the
+goal finishes. Per-round `tier_observation` and multi-round `tier_decisions` are
+recorded in `usage.json` and surfaced by `--foundry-usage`. Admission, manager
 and independent reviewer assignments follow their existing project and goal
 settings. Add `--print-staffing` to inspect the assignments before execution.
 

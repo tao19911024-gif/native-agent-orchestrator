@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from typing import Sequence
 
 from ._app_server_policy import add_policy_arguments
@@ -30,6 +31,12 @@ SUBCOMMAND_EPILOG = """Subcommands (run `foundry <subcommand> --help` for focuse
   board     Aggregate live multi-worktree station status across a descriptor catalog
   doctor    Run non-destructive station health, binary, lock, and CodeGraph checks
 """
+
+
+def _print_json_safe(payload: dict) -> None:
+    encoding = getattr(sys.stdout, "encoding", None)
+    ensure_ascii = bool(encoding and not encoding.lower().replace("-", "").startswith("utf"))
+    print(json.dumps(payload, ensure_ascii=ensure_ascii, indent=2, sort_keys=True))
 
 
 def is_subcommand_invocation(argv: Sequence[str]) -> bool:
@@ -82,7 +89,7 @@ def handle_direct_subcommand(argv: Sequence[str]) -> int | None:
         if ns.table:
             print(format_board_table(report))
         else:
-            print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+            _print_json_safe(report)
         return 0
 
     if subcmd == "doctor":
@@ -113,7 +120,7 @@ def handle_direct_subcommand(argv: Sequence[str]) -> int | None:
         if ns.table:
             print(format_doctor_table(report))
         else:
-            print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+            _print_json_safe(report)
         return 2 if report["status"] == "unhealthy" else 0
 
     return None

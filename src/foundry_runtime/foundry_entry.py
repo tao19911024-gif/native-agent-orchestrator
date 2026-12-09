@@ -375,6 +375,8 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
         review_source_detail = None
         team_source_detail = None
         admission_staffing = None
+        agy_tier_policy = getattr(a, "project_agy_tier_policy", None)
+        agy_baseline_selection = None
         if a.foundry_goal and (not amend_from or (
                 prior.get('delivery_context', {}).get('mode') == 'review-only' and not prior.get('manager_state'))):
             task_kind = task_kind or DEFAULT_TASK_KIND
@@ -426,23 +428,47 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 "model": ("explicit" if a.review_profile or a.analyst_model or (a.compute_profile and not review_profile) else
                           "project" if project_staffing.get('review_profile') else "kind")}
             if coding_backend == "agy":
-                from ._compute_selection import AGY_MODEL, resolve_agy_model
+                from ._compute_selection import AGY_MODEL, agy_tier_for_model, resolve_agy_model
                 if profile:
                     raise ValueError("AGY uses --coding-model instead of Codex or Claude compute profiles")
+                explicit_coding_model = bool(a.coding_model)
+                explicit_auto_model = bool(auto_model)
+                kind_agy_model = ((agy_tier_policy or {}).get("baseline_by_task_kind") or {}).get(task_kind)
                 project_agy_model = project_staffing.get("agy_coding_model")
-                if a.coding_model:
+                if explicit_coding_model:
                     a.coding_model = resolve_agy_model(a.coding_model)
+                    agy_selection_source = "explicit"
+                    agy_selection_trigger = "explicit_cli"
+                elif kind_agy_model:
+                    a.coding_model = resolve_agy_model(kind_agy_model)
+                    agy_selection_source = "task_kind_policy"
+                    agy_selection_trigger = f"baseline_by_task_kind:{task_kind}"
+                    if staffing_sources is not None:
+                        staffing_sources["coding"] = "project"
                 elif project_agy_model:
                     a.coding_model = resolve_agy_model(project_agy_model)
+                    agy_selection_source = "project_default"
+                    agy_selection_trigger = "default_staffing.agy_coding_model"
                     if staffing_sources is not None:
                         staffing_sources["coding"] = "project"
                 else:
                     a.coding_model = AGY_MODEL
-                if auto_model:
+                    agy_selection_source = "runtime_default"
+                    agy_selection_trigger = "runtime_default"
+                agy_baseline_selection = {
+                    "model": a.coding_model,
+                    "tier": agy_tier_for_model(a.coding_model),
+                    "task_kind": task_kind,
+                    "source": agy_selection_source,
+                    "trigger": agy_selection_trigger,
+                    **({"ranking_source": agy_tier_policy["ranking_source"]}
+                       if (agy_tier_policy or {}).get("ranking_source") else {}),
+                }
+                if explicit_auto_model:
                     auto_model = resolve_agy_model(auto_model)
                 else:
                     auto_model = a.coding_model
-                    if project_agy_model and not getattr(a, "coding_model", None) and staffing_sources is not None:
+                    if not explicit_coding_model and (kind_agy_model or project_agy_model) and staffing_sources is not None:
                         staffing_sources["correction"] = "project"
                 team_profile = getattr(a, "team_profile", None) or "none"
             else:
@@ -519,8 +545,10 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 agy_guidance = command_guidance(capture(backend="agy")["settings"])
         if review_profile:
             selected.pop("review", None)
+        effective_agy_policy = agy_tier_policy or ((prior.get('task_staffing') or {}).get('agy_tier_policy') if amend_from else None)
         printed_team = resolve_native_team(team_profile, backend=coding_backend,
-                                          managed=is_managed(manager_profile)) if team_profile else None
+                                          managed=is_managed(manager_profile),
+                                          agy_tier_policy=effective_agy_policy) if team_profile else None
         recorded_manager = prior.get('manager_state') if amend_from else None
         if amend_from and printed_team is None:
             printed_team = prior.get('native_team')
@@ -531,6 +559,8 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                   if a.foundry_goal and not amend_from and coding_backend == 'codex' and manager_profile == 'opus' else {}),
                **({"reviewers": review_assignments(review_profile)} if review_profile else {}),
                **({"agy_command_guidance": agy_guidance} if agy_guidance else {}),
+               **({"agy_tier_policy": effective_agy_policy} if effective_agy_policy else {}),
+               **({"agy_baseline_selection": agy_baseline_selection} if agy_baseline_selection else {}),
                "team_profile": team_profile, "manager_profile": manager_profile,
                "manager": manager_compute(manager_profile) if manager_profile else (
                            {k: recorded_manager[k] for k in ('model', 'effort', 'backend', 'profile') if k in recorded_manager}
@@ -656,6 +686,8 @@ def handle_mode(a, ap, *, project=None, project_adapter=None) -> int | None:
                 team_source_detail=team_source_detail,
                 admission_staffing=admission_staffing,
                 launcher_explicit=launcher_explicit,
+                **({"agy_tier_policy": agy_tier_policy} if agy_tier_policy is not None else {}),
+                **({"agy_baseline_selection": agy_baseline_selection} if agy_baseline_selection is not None else {}),
                 **({"recovery_file": recovery_file} if recovery_file else {}),
                 **({"reviewers": review_assignments(review_profile)} if review_profile else {}),
                 **({"team_profile": team_profile} if team_profile else {}),
