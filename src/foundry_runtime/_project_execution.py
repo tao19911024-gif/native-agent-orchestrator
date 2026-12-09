@@ -64,13 +64,23 @@ class ProjectExecution:
         data = json.loads(defaults_path.read_bytes())
         if not isinstance(data, dict):
             raise ValueError("launch-defaults.json must contain a JSON object")
-        allowed = {"launch", "default_provider", "default_staffing", "default_disposable_scratch", "default_disposable_scratch_root"}
+        allowed = {
+            "launch",
+            "default_provider",
+            "default_staffing",
+            "default_disposable_scratch",
+            "default_disposable_scratch_root",
+            "agy_tier_policy",
+        }
         unknown = set(data) - allowed
         if unknown:
             raise ValueError("unknown launch-defaults.json keys: " + ", ".join(sorted(unknown)))
         if "launch" in data:
             from ._launch_context import validate_project_launch
             validate_project_launch(data["launch"])
+        if "agy_tier_policy" in data:
+            from ._compute_selection import validate_agy_tier_policy
+            validate_agy_tier_policy(data["agy_tier_policy"])
         return data
 
     @property
@@ -98,6 +108,21 @@ class ProjectExecution:
         if "default_disposable_scratch_root" in self.project:
             return self.project.get("default_disposable_scratch_root")
         return self._shared_dispatch_defaults().get("default_disposable_scratch_root")
+
+    @property
+    def agy_tier_policy(self):
+        from ._compute_selection import validate_agy_tier_policy
+        shared = self._shared_dispatch_defaults().get("agy_tier_policy")
+        own = self.project.get("agy_tier_policy")
+        if shared is None and own is None:
+            return None
+        if isinstance(shared, dict) and isinstance(own, dict):
+            merged = {**shared, **own}
+            for subkey in ("roles", "baseline_by_task_kind"):
+                if isinstance(shared.get(subkey), dict) and isinstance(own.get(subkey), dict):
+                    merged[subkey] = {**shared[subkey], **own[subkey]}
+            return validate_agy_tier_policy(merged)
+        return validate_agy_tier_policy(own if "agy_tier_policy" in self.project else shared)
 
     def execution_profile(self, provider):
         return self.context.record()["execution_profiles"][provider]
@@ -254,7 +279,15 @@ def goal_defaults(project):
     if scratch_root is not None and (not isinstance(scratch_root, (str, Path)) or not Path(scratch_root).is_absolute()):
         raise ValueError('default_disposable_scratch_root must be an absolute directory')
     staffing = getattr(project, 'default_staffing', {})
-    from ._compute_selection import GOAL_PROFILES, REVIEW_PROFILES, MANAGER_PROFILES, compute_kwargs, resolve_agy_model
+    from ._compute_selection import (
+        GOAL_PROFILES,
+        MANAGER_PROFILES,
+        REVIEW_PROFILES,
+        compute_kwargs,
+        resolve_agy_model,
+        validate_agy_tier_policy,
+    )
+    agy_tier_policy = validate_agy_tier_policy(getattr(project, 'agy_tier_policy', None))
     choices = {'compute_profile': GOAL_PROFILES, 'review_profile': REVIEW_PROFILES,
                'manager_profile': MANAGER_PROFILES, 'team_profile': ('none', 'adaptive')}
     if not isinstance(staffing, dict):
@@ -276,7 +309,8 @@ def goal_defaults(project):
         raise ValueError('default_staffing compute profile must match default_provider')
     return {'provider': provider, 'disposable_scratch': scratch,
             'disposable_scratch_root': str(scratch_root) if scratch_root is not None else None,
-            'staffing': normalized_staffing}
+            'staffing': normalized_staffing,
+            'agy_tier_policy': agy_tier_policy}
 
 
 def validate_execution(project):

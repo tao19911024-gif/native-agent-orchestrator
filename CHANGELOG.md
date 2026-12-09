@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0a137 — 2026-12-08
+
+- Replace hardcoded Antigravity (`agy`) tier ordering with explicit project/operator `agy_tier_policy` configuration (`ladder`, `ranking_source`, `roles`, `baseline_by_task_kind`) in descriptors or shared `<git_common_dir>/pdcl-dispatch/launch-defaults.json`, shipping zero unconfigured built-in AGY tier escalation while keeping `hydrogen`, `neon`, `carbon`, and `argon` as unordered short CLI aliases.
+- Restrict automatic AGY tier escalation to reviewer-diagnosed `implementation` or `reasoning` failures (explicit reviewer escalation guidance or recurring blocking findings with implementation/reasoning diagnosis), exclude quota/provider limits and non-capability causes, and keep escalated AGY tiers sticky until goal completion without mid-goal baseline resets.
+- Select AGY baseline models by `--task-kind` (`baseline_by_task_kind`) with explicit `--coding-model` overrides, and record per-round `tier_observation` and multi-round `tier_decisions` in `usage.json` and `--foundry-usage` reports for empirical first-round pass-rate measurement.
+
 ## 0.1.0a136 — 2026-12-08
 
 - Add three-tier Antigravity Gemini-4 model hierarchy (`hydrogen` -> `carbon` -> `neon`) with short CLI tier aliases, automatic tier escalation and baseline reset across auto-amend rounds, token-saving subagent/read/batch-edit execution discipline, and cross-vendor `sonnet-astra` / `sonnet-sol` review profiles.

@@ -142,17 +142,21 @@ coding, or review. `--task-kind` and `--compute-profile` select staffing; their
 accepted values are listed in `--help`.
 
 For Antigravity CLI (`--launcher agy`), `--coding-model` and `--review-model`
-accept short Gemini-4 tier aliases (`hydrogen` -> `gemini-4-hydrogen-high`,
-`carbon` -> `gemini-4-carbon-high`, `neon` -> `gemini-4-neon-high`) as well as
-full `gemini-*` model IDs. Projects may set `default_staffing.agy_coding_model`
-(for example `"gemini-4-carbon-high"`) in their descriptor or in shared
-`<git_common_dir>/pdcl-dispatch/launch-defaults.json` (which supplies fallback
-`launch`, `default_disposable_scratch`, and `default_staffing` values without
-modifying frozen worktree descriptor hashes). AGY coding rounds on `hydrogen` or
-`carbon` escalate automatically one tier up (`hydrogen -> carbon -> neon`) on
-recurring `P0`/`P1` review findings, reviewer-identified evidence
-contradictions, or measured provider limits, and reset to baseline once
-resolved. Cross-vendor review profiles include `opus-astra`, `opus-sol`,
+accept unordered short Gemini-4 aliases (`hydrogen` -> `gemini-4-hydrogen-high`,
+`neon` -> `gemini-4-neon-high`, `carbon` -> `gemini-4-carbon-high`,
+`argon` -> `gemini-4-argon-high`) as well as full `gemini-*` model IDs. Foundry
+ships no hardcoded AGY capability ranking: projects configure an ordered
+`agy_tier_policy` (`ladder`, `ranking_source`, `roles`, `baseline_by_task_kind`)
+or `default_staffing.agy_coding_model` in their descriptor or in shared
+`<git_common_dir>/pdcl-dispatch/launch-defaults.json` (preserving frozen
+worktree descriptor hashes). Explicit `--coding-model` always overrides
+`baseline_by_task_kind`. When `agy_tier_policy.ladder` is configured, AGY coding
+escalates one step only when blocking independent reviews diagnose an
+`implementation` or `reasoning` cause (never on quota limits, single-round test
+failures, or specification/design/delivery causes), and retains the escalated
+tier sticky until goal completion without resetting mid-goal. Each round records
+`tier_observation` (and multi-round goals record `tier_decisions`) in
+`usage.json`. Cross-vendor review profiles include `opus-astra`, `opus-sol`,
 `sonnet-astra`, and `sonnet-sol`.
 
 For a committed range with an existing task order, use `--foundry-review` with

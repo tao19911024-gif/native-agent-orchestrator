@@ -590,7 +590,8 @@ def prepare_goal(order: Path, evidence_dir: Path, executable: Path, *,
              auto_amend_model=None, auto_amend_effort=None, compute_profile=None,
              team_profile=None, compute_source=None, task_kind=None, staffing_sources=None,
              review_source_detail=None, team_source_detail=None, admission_staffing=None,
-             launcher_explicit=None, time_budget_minutes=None, **kwargs):
+             launcher_explicit=None, time_budget_minutes=None,
+             agy_tier_policy=None, agy_baseline_selection=None, **kwargs):
     """Run normally, or explicitly continue recorded BLOCK/PASS review findings."""
     explicit_compute = bool(compute_profile or auto_amend_model or auto_amend_effort or "backend" in kwargs or any(kwargs.get(k) for k in
         ("coding_model", "coding_effort", "analyst_model", "analyst_effort", "role_compute", "reviewers")))
@@ -705,10 +706,12 @@ def prepare_goal(order: Path, evidence_dir: Path, executable: Path, *,
         decision["team"] = {"profile": (kwargs["native_team"] or {}).get("profile", "not_recorded"),
                             "source": "explicit", "reason":
                             "Explicit native team configuration takes precedence over planned or recorded settings."}
+    effective_agy_policy = agy_tier_policy if agy_tier_policy is not None else (prior.get("task_staffing") or {}).get("agy_tier_policy")
     if team_profile is not None:
         kwargs["native_team"] = resolve_native_team(team_profile, backend=coding_backend,
             managed=is_managed(
-                kwargs.get('manager_profile'), kwargs.get('manager_state')))
+                kwargs.get('manager_profile'), kwargs.get('manager_state')),
+            agy_tier_policy=effective_agy_policy)
         if team_profile == "adaptive" and not kwargs.get("amend_from"):
             from ._foundry_team_calibration import calibration_history
             tree = kwargs.get("target_worktree")
@@ -804,7 +807,9 @@ def prepare_goal(order: Path, evidence_dir: Path, executable: Path, *,
             "admission": admission_staffing,
             "manager": {"profile": kwargs.get("manager_profile"), "source": staffing_sources["manager"]},
             "team": {"profile": (kwargs.get("native_team") or {}).get("profile"), "source": staffing_sources["team"]},
-            "compute": kwargs.get("compute_assignment"), "reviewers": kwargs.get("reviewers")}
+            "compute": kwargs.get("compute_assignment"), "reviewers": kwargs.get("reviewers"),
+            **({"agy_tier_policy": effective_agy_policy} if effective_agy_policy is not None else {}),
+            **({"agy_baseline_selection": agy_baseline_selection} if agy_baseline_selection is not None else {})}
     elif prior.get("task_staffing"):
         frozen = kwargs["task_staffing"]
         sources = {**frozen["sources"], **{part: "explicit" for part, value in overrides.items() if value}}
@@ -905,6 +910,9 @@ def _record_usage(folder, coding, native, outcome, *, native_team=None, context=
         if manager_usage.exists():
             usage['manager'] = {'scope': 'native manager conversation; includes prior turns, separate from reviews',
                                 'snapshot': json.loads(manager_usage.read_bytes())}
+        tier_obs = goal_usage.observe_tier_decision(manifest, outcome)
+        if tier_obs is not None:
+            usage['tier_observation'] = tier_obs
         _write(usage_path, usage)
         if outcome is not None:
             outcome["task_usage"] = _fact(usage_path)
@@ -966,7 +974,8 @@ def _finish_review_owned(checkpoint, folder, *, resume=False, transfer_role=None
         if transfer_provider or migrate_runtime:
             from ._foundry_goal_transitions import reviewers as transfer_reviewers
             transfers = transfer_reviewers(checkpoint, transfers, role=transfer_role,
-                provider=transfer_provider, migrate=migrate_runtime, completed=analyst.results, excluded=excluded)
+                provider=transfer_provider, migrate=migrate_runtime, completed=analyst.results, excluded=excluded,
+                agy_tier_policy=(manifest.get('task_staffing') or {}).get('agy_tier_policy'))
             if transfers != manifest.get('review_transfers', {}):
                 analyst = panel(resume)
         if transfers != manifest.get('review_transfers', {}):

@@ -179,7 +179,7 @@ def effective_reviewers(manifest):
              if key in ('backend', 'model', 'effort', 'executable')} for index, row in enumerate(rows)]
 
 
-def reviewers(checkpoint, saved, *, role, provider, migrate, completed=(), excluded=()):
+def reviewers(checkpoint, saved, *, role, provider, migrate, completed=(), excluded=(), agy_tier_policy=None):
     """Freeze only explicitly selected targets; completed slots remain reusable."""
     from ._compute_selection import independent_reviewers, review_model_id
     base = checkpoint.get('reviewers') or [checkpoint['analyst']]*2
@@ -208,9 +208,11 @@ def reviewers(checkpoint, saved, *, role, provider, migrate, completed=(), exclu
         if single_transfer and chosen.get('model') and review_model_id(chosen['model']) in blocked:
             # Select against the destination's proposed model, including the peer's retained seat.
             if backend == 'agy':
-                from ._compute_selection import AGY_MODEL, named_reviewer
-                replacement = next((m for m in (AGY_MODEL, "gemini-4-carbon-high", "gemini-4-hydrogen-high")
-                                    if review_model_id(m) not in blocked), None)
+                from ._compute_selection import AGY_TIERS, named_reviewer
+                policy = agy_tier_policy or (checkpoint.get('task_staffing') or {}).get('agy_tier_policy') or {}
+                configured_ladder = policy.get('ladder') or ()
+                candidates = [*reversed(configured_ladder), *AGY_TIERS.values()]
+                replacement = next((m for m in candidates if review_model_id(m) not in blocked), None)
                 if not replacement:
                     raise ValueError("no independent AGY reviewer is available for this transfer")
                 choice = named_reviewer(replacement)
